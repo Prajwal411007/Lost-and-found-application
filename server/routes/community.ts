@@ -5,6 +5,7 @@ import { generalLimiter } from '../middleware/rateLimiter.js';
 import * as z from 'zod';
 import { validateBody } from '../middleware/validate.js';
 import { redactSensitiveData } from '../services/redaction.js';
+import { sendPublicCachedJson, setNoStoreHeaders } from '../utils/cache.js';
 
 export const communityRouter = Router();
 
@@ -13,10 +14,7 @@ communityRouter.use(generalLimiter);
 
 /**
  * GET /api/community/live-activity
- * Returns live real database counts:
- * - Items reported today
- * - Items reunited this week
- * - Total active reports
+ * Returns live real database counts (cached 30s):
  */
 communityRouter.get('/live-activity', async (req: Request, res: Response) => {
   if (!isServerSupabaseConfigured) {
@@ -29,36 +27,42 @@ communityRouter.get('/live-activity', async (req: Request, res: Response) => {
   }
 
   try {
-    const startOfToday = new Date();
-    startOfToday.setHours(0, 0, 0, 0);
+    return await sendPublicCachedJson(req, res, {
+      cacheKey: 'community:live-activity',
+      ttlMs: 30 * 1000,
+      maxAgeSeconds: 30,
+      swrSeconds: 60,
+      fetcher: async () => {
+        const startOfToday = new Date();
+        startOfToday.setHours(0, 0, 0, 0);
 
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+        const sevenDaysAgo = new Date();
+        sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
-    // 1. Items reported today
-    const { count: reportedToday } = await supabaseAdmin
-      .from('items')
-      .select('id', { count: 'exact', head: true })
-      .gte('created_at', startOfToday.toISOString());
+        const [{ count: reportedToday }, { count: reunitedThisWeek }, { count: activeReports }] =
+          await Promise.all([
+            supabaseAdmin
+              .from('items')
+              .select('id', { count: 'exact', head: true })
+              .gte('created_at', startOfToday.toISOString()),
+            supabaseAdmin
+              .from('items')
+              .select('id', { count: 'exact', head: true })
+              .eq('status', 'returned')
+              .gte('updated_at', sevenDaysAgo.toISOString()),
+            supabaseAdmin
+              .from('items')
+              .select('id', { count: 'exact', head: true })
+              .eq('status', 'open'),
+          ]);
 
-    // 2. Items reunited this week (status === 'returned')
-    const { count: reunitedThisWeek } = await supabaseAdmin
-      .from('items')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'returned')
-      .gte('updated_at', sevenDaysAgo.toISOString());
-
-    // 3. Total active reports currently open
-    const { count: activeReports } = await supabaseAdmin
-      .from('items')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'open');
-
-    res.json({
-      reportedToday: reportedToday || 0,
-      reunitedThisWeek: reunitedThisWeek || 0,
-      activeReports: activeReports || 0,
-      timestamp: new Date().toISOString(),
+        return {
+          reportedToday: reportedToday || 0,
+          reunitedThisWeek: reunitedThisWeek || 0,
+          activeReports: activeReports || 0,
+          timestamp: new Date().toISOString(),
+        };
+      },
     });
   } catch (err: any) {
     console.error('Error fetching live activity:', err);
@@ -275,6 +279,7 @@ communityRouter.get('/leaderboard', async (req: Request, res: Response) => {
  * 2. Reports you might be able to help with
  */
 communityRouter.get('/smart-suggestions', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  setNoStoreHeaders(res);
   if (!isServerSupabaseConfigured) {
     return res.json({ nearLostReports: [], helpCandidates: [] });
   }
@@ -295,19 +300,26 @@ communityRouter.get('/smart-suggestions', requireAuth, async (req: Authenticated
     if (userLostItems && userLostItems.length > 0) {
       const cities = Array.from(new Set(userLostItems.map((i) => i.location_city).filter(Boolean)));
       const categories = Array.from(new Set(userLostItems.map((i) => i.category_id).filter(Boolean)));
+      const firstCoord = userLostItems.find((i) => i.latitude != null && i.longitude != null);
 
-      if (cities.length > 0 || categories.length > 0) {
+      if (cities.length > 0 || categories.length > 0 || firstCoord) {
         let q = supabaseAdmin
           .from('items')
-          .select('id, title, type, location_city, date_occurred, primary_image_url, category:categories(name)')
+          .select('id, title, type, location_city, date_occurred, latitude, longitude, primary_image_url, created_at, category:categories(name)')
           .eq('type', 'found')
           .eq('status', 'open')
           .neq('user_id', userId);
 
-        if (cities.length > 0) {
+        if (firstCoord) {
+          q = q
+            .gte('latitude', firstCoord.latitude - 0.35)
+            .lte('latitude', firstCoord.latitude + 0.35)
+            .gte('longitude', firstCoord.longitude - 0.35)
+            .lte('longitude', firstCoord.longitude + 0.35);
+        } else if (cities.length > 0) {
           q = q.in('location_city', cities);
         }
-        const { data: matches } = await q.limit(6);
+        const { data: matches } = await q.order('created_at', { ascending: false }).limit(6);
         nearLostReports = matches || [];
       }
     }
@@ -315,7 +327,7 @@ communityRouter.get('/smart-suggestions', requireAuth, async (req: Authenticated
     // 2. Fetch candidates user might be able to help with (recently reported lost items)
     const { data: helpCandidates } = await supabaseAdmin
       .from('items')
-      .select('id, title, type, location_city, date_occurred, primary_image_url, category:categories(name)')
+      .select('id, title, type, location_city, date_occurred, primary_image_url, created_at, category:categories(name)')
       .eq('type', 'lost')
       .eq('status', 'open')
       .neq('user_id', userId)

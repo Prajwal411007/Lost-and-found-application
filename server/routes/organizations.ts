@@ -4,6 +4,7 @@ import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js
 import { requireAuth, optionalAuth, AuthenticatedRequest } from '../middleware/auth.js';
 import { requireAdmin } from '../middleware/admin.js';
 import { validateBody } from '../middleware/validate.js';
+import { publicCache, sendPublicCachedJson, setNoStoreHeaders } from '../utils/cache.js';
 
 export const organizationsRouter = Router();
 
@@ -36,30 +37,39 @@ organizationsRouter.get('/', optionalAuth, async (req: AuthenticatedRequest, res
   try {
     const { type, search, all } = req.query;
 
-    let query = supabaseAdmin.from('organizations').select('*');
-
-    // Only admins or creators can see unverified organizations when all=true
+    // Public verified directory can be cached safely
     if (!all || all !== 'true') {
-      query = query.eq('verified', true);
+      const cacheKey = `orgs:verified:${type || 'all'}:${search || ''}`;
+      return await sendPublicCachedJson(req, res, {
+        cacheKey,
+        ttlMs: 5 * 60 * 1000,
+        maxAgeSeconds: 300,
+        swrSeconds: 600,
+        fetcher: async () => {
+          let query = supabaseAdmin.from('organizations').select('*').eq('verified', true);
+          if (type && typeof type === 'string') {
+            query = query.eq('type', type);
+          }
+          if (search && typeof search === 'string') {
+            query = query.or(`name.ilike.%${search}%,address.ilike.%${search}%`);
+          }
+          const { data, error } = await query.order('name', { ascending: true });
+          if (error) return { organizations: [] };
+          return { organizations: data || [] };
+        },
+      });
     }
 
+    setNoStoreHeaders(res);
+    let query = supabaseAdmin.from('organizations').select('*');
     if (type && typeof type === 'string') {
       query = query.eq('type', type);
     }
-
     if (search && typeof search === 'string') {
       query = query.or(`name.ilike.%${search}%,address.ilike.%${search}%`);
     }
-
-    query = query.order('name', { ascending: true });
-
-    const { data, error } = await query;
-
-    if (error) {
-      // Table may not have been created yet if migration pending
-      return res.json({ organizations: [] });
-    }
-
+    const { data, error } = await query.order('name', { ascending: true });
+    if (error) return res.json({ organizations: [] });
     res.json({ organizations: data || [] });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to fetch organizations' });
@@ -129,6 +139,7 @@ organizationsRouter.post(
         // Non-critical if table not yet migrated
       }
 
+      publicCache.invalidatePrefix('orgs:');
       res.status(201).json(data);
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to register desk' });
@@ -162,6 +173,7 @@ organizationsRouter.patch(
         return res.status(404).json({ error: 'Organization not found or update failed' });
       }
 
+      publicCache.invalidatePrefix('orgs:');
       res.json(data);
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to verify organization' });

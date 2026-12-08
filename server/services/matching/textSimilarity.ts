@@ -161,30 +161,39 @@ export function cosineSimilarity(
 }
 
 /**
- * Computes enhanced TF-IDF Cosine similarity between two texts.
- * Returns a score between 0.0 and 1.0.
+ * Computes enhanced TF-IDF Cosine + Jaccard similarity from pre-normalized token arrays
+ * (avoids re-parsing raw text when precomputed normalized_tokens exist on items).
  */
-export function computeTfIdfCosineSimilarity(textA: string, textB: string): {
+export function computeTfIdfFromTokens(
+  tokensA: string[],
+  tokensB: string[]
+): {
   similarity: number;
   matchedKeywords: string[];
 } {
-  const tokensA = extractNormalizedTokens(textA);
-  const tokensB = extractNormalizedTokens(textB);
-
-  if (tokensA.length === 0 || tokensB.length === 0) {
+  if (!tokensA || !tokensB || tokensA.length === 0 || tokensB.length === 0) {
     return { similarity: 0, matchedKeywords: [] };
   }
 
   // Pre-calculate common high-value terms for IDF boost
   const termWeights = new Map<string, number>();
-  const allUnique = new Set([...tokensA, ...tokensB]);
-  for (const term of allUnique) {
-    let weight = 1.0;
-    // Model numbers or alphanumeric strings have high discriminative value
-    if (/\d/.test(term)) weight += 0.8;
-    // Specific item types get strong weight
-    if (SYNONYM_MAP.has(term)) weight += 0.5;
-    termWeights.set(term, weight);
+  for (let i = 0; i < tokensA.length; i++) {
+    const term = tokensA[i];
+    if (!termWeights.has(term)) {
+      let weight = 1.0;
+      if (/\d/.test(term)) weight += 0.8;
+      if (SYNONYM_MAP.has(term)) weight += 0.5;
+      termWeights.set(term, weight);
+    }
+  }
+  for (let i = 0; i < tokensB.length; i++) {
+    const term = tokensB[i];
+    if (!termWeights.has(term)) {
+      let weight = 1.0;
+      if (/\d/.test(term)) weight += 0.8;
+      if (SYNONYM_MAP.has(term)) weight += 0.5;
+      termWeights.set(term, weight);
+    }
   }
 
   const vectorA = computeTfIdfVector(tokensA, termWeights);
@@ -192,7 +201,6 @@ export function computeTfIdfCosineSimilarity(textA: string, textB: string): {
 
   const rawCosine = cosineSimilarity(vectorA, vectorB);
 
-  // Find overlapping matched concepts
   const matchedKeywords: string[] = [];
   for (const term of vectorA.keys()) {
     if (vectorB.has(term)) {
@@ -200,18 +208,15 @@ export function computeTfIdfCosineSimilarity(textA: string, textB: string): {
     }
   }
 
-  // Jaccard support boost for small text snippets
   const setA = new Set(tokensA);
   const setB = new Set(tokensB);
   let overlapCount = 0;
   for (const t of setA) {
     if (setB.has(t)) overlapCount++;
   }
-  const jaccard = setA.size + setB.size - overlapCount > 0
-    ? overlapCount / (setA.size + setB.size - overlapCount)
-    : 0;
+  const unionSize = setA.size + setB.size - overlapCount;
+  const jaccard = unionSize > 0 ? overlapCount / unionSize : 0;
 
-  // Balanced combination: 70% TF-IDF Cosine + 30% Token Jaccard
   const combined = rawCosine * 0.7 + jaccard * 0.3;
   const normalized = Math.min(1.0, Math.round(combined * 1000) / 1000);
 
@@ -219,4 +224,18 @@ export function computeTfIdfCosineSimilarity(textA: string, textB: string): {
     similarity: normalized,
     matchedKeywords,
   };
+}
+
+/**
+ * Computes enhanced TF-IDF Cosine similarity between two raw texts.
+ * Returns a score between 0.0 and 1.0.
+ */
+export function computeTfIdfCosineSimilarity(textA: string, textB: string): {
+  similarity: number;
+  matchedKeywords: string[];
+} {
+  return computeTfIdfFromTokens(
+    extractNormalizedTokens(textA),
+    extractNormalizedTokens(textB)
+  );
 }

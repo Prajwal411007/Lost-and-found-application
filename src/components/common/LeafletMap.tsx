@@ -13,6 +13,13 @@ export interface MapMarker {
   onClick?: () => void;
 }
 
+export interface MapBounds {
+  minLat: number;
+  maxLat: number;
+  minLng: number;
+  maxLng: number;
+}
+
 interface LeafletMapProps {
   center?: [number, number];
   zoom?: number;
@@ -22,12 +29,14 @@ interface LeafletMapProps {
   circleRadiusMeters?: number;
   focusMarkerId?: string | null;
   onLocationSelect?: (lat: number, lng: number) => void;
-  onMapMoveEnd?: (center: { lat: number; lng: number }, zoom: number) => void;
+  onMapMoveEnd?: (center: { lat: number; lng: number }, zoom: number, bounds: MapBounds) => void;
   className?: string;
   height?: string;
   readOnly?: boolean;
   showLocateButton?: boolean;
   showUserLocationMarker?: boolean;
+  autoFitBounds?: boolean;
+  enableClustering?: boolean;
 }
 
 export const LeafletMap: React.FC<LeafletMapProps> = ({
@@ -45,6 +54,8 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
   readOnly = false,
   showLocateButton = true,
   showUserLocationMarker = true,
+  autoFitBounds = true,
+  enableClustering = true,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
@@ -141,7 +152,13 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
       if (onMapMoveEnd) {
         map.on('moveend', () => {
           const c = map.getCenter();
-          onMapMoveEnd({ lat: c.lat, lng: c.lng }, map.getZoom());
+          const b = map.getBounds();
+          onMapMoveEnd({ lat: c.lat, lng: c.lng }, map.getZoom(), {
+            minLat: b.getSouth(),
+            maxLat: b.getNorth(),
+            minLng: b.getWest(),
+            maxLng: b.getEast(),
+          });
         });
       }
 
@@ -160,37 +177,86 @@ export const LeafletMap: React.FC<LeafletMapProps> = ({
     }
   }, [center[0], center[1], zoom]);
 
-  // Update standard markers
+  // Update standard markers (with lightweight grid clustering when dense)
   useEffect(() => {
     if (!mapInstanceRef.current || !markersLayerRef.current) return;
 
+    const map = mapInstanceRef.current;
     markersLayerRef.current.clearLayers();
     markersMapRef.current.clear();
 
-    markers.forEach((m) => {
-      const marker = L.marker([m.lat, m.lng], {
-        icon: createCustomIcon(m.type),
+    const currentZoom = map.getZoom();
+    const shouldCluster = enableClustering && markers.length > 15 && currentZoom < 15;
+
+    if (shouldCluster) {
+      const cellSize = 360 / (Math.pow(2, currentZoom) * 14);
+      const buckets = new Map<string, MapMarker[]>();
+
+      for (const m of markers) {
+        const bx = Math.floor(m.lat / cellSize);
+        const by = Math.floor(m.lng / cellSize);
+        const key = `${bx}:${by}`;
+        const list = buckets.get(key);
+        if (list) list.push(m);
+        else buckets.set(key, [m]);
+      }
+
+      buckets.forEach((group) => {
+        if (group.length === 1) {
+          const m = group[0];
+          const marker = L.marker([m.lat, m.lng], { icon: createCustomIcon(m.type) });
+          if (m.popupHtml) marker.bindPopup(m.popupHtml);
+          else if (m.title) marker.bindPopup(`<strong style="font-family: sans-serif; font-size: 13px;">${m.title}</strong>`);
+          if (m.onClick) marker.on('click', m.onClick);
+          marker.addTo(markersLayerRef.current!);
+          markersMapRef.current.set(m.id, marker);
+        } else {
+          const avgLat = group.reduce((s, x) => s + x.lat, 0) / group.length;
+          const avgLng = group.reduce((s, x) => s + x.lng, 0) / group.length;
+          const lostCount = group.filter((x) => x.type === 'lost').length;
+          const foundCount = group.length - lostCount;
+          const badgeColor = lostCount > foundCount ? '#e11d48' : '#0d9488';
+
+          const clusterIcon = L.divIcon({
+            className: 'custom-cluster-marker',
+            html: `<div style="width:36px;height:36px;border-radius:50%;background:${badgeColor};color:white;border:3px solid white;box-shadow:0 3px 10px rgba(0,0,0,0.3);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;">${group.length}</div>`,
+            iconSize: [36, 36],
+            iconAnchor: [18, 18],
+          });
+
+          const clusterMarker = L.marker([avgLat, avgLng], { icon: clusterIcon });
+          clusterMarker.on('click', () => {
+            map.setView([avgLat, avgLng], Math.min(18, currentZoom + 2), { animate: true });
+          });
+          clusterMarker.addTo(markersLayerRef.current!);
+        }
       });
+    } else {
+      markers.forEach((m) => {
+        const marker = L.marker([m.lat, m.lng], {
+          icon: createCustomIcon(m.type),
+        });
 
-      if (m.popupHtml) {
-        marker.bindPopup(m.popupHtml);
-      } else if (m.title) {
-        marker.bindPopup(`<strong style="font-family: sans-serif; font-size: 13px;">${m.title}</strong>`);
-      }
+        if (m.popupHtml) {
+          marker.bindPopup(m.popupHtml);
+        } else if (m.title) {
+          marker.bindPopup(`<strong style="font-family: sans-serif; font-size: 13px;">${m.title}</strong>`);
+        }
 
-      if (m.onClick) {
-        marker.on('click', m.onClick);
-      }
+        if (m.onClick) {
+          marker.on('click', m.onClick);
+        }
 
-      marker.addTo(markersLayerRef.current!);
-      markersMapRef.current.set(m.id, marker);
-    });
-
-    if (markers.length > 1 && !routeCoordinates && !circleCenter) {
-      const group = L.featureGroup(markers.map((m) => L.marker([m.lat, m.lng])));
-      mapInstanceRef.current.fitBounds(group.getBounds().pad(0.15));
+        marker.addTo(markersLayerRef.current!);
+        markersMapRef.current.set(m.id, marker);
+      });
     }
-  }, [markers]);
+
+    if (autoFitBounds && markers.length > 1 && !routeCoordinates && !circleCenter) {
+      const group = L.featureGroup(markers.map((m) => L.marker([m.lat, m.lng])));
+      map.fitBounds(group.getBounds().pad(0.15));
+    }
+  }, [markers, enableClustering, autoFitBounds]);
 
   // Focus specific marker (e.g. from nearby institution list item click)
   useEffect(() => {

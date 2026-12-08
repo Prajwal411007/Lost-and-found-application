@@ -87,6 +87,19 @@ Browse and search items with multi-parameter filtering.
 }
 ```
 
+### `GET /api/items/map-markers`
+Lightweight viewport-based map marker loader for Browse Map View. Public endpoint with HTTP `ETag` + `Cache-Control` caching and privacy-rounded coordinates (~1km / 2 decimals).
+- **Query Parameters**:
+  - `minLat`, `maxLat`, `minLng`, `maxLng` (numbers, optional bounding box)
+  - `type` (`'all' | 'lost' | 'found'`, optional)
+  - `category` (UUID, optional)
+  - `q` (string, optional)
+  - `dateRange` (`'all' | 'today' | '7d' | '30d'`, optional)
+- **Response `200 OK`**: `{ "markers": [...], "total": 42 }`
+
+### `GET /api/items/categories`
+Cached list of active item categories (`Cache-Control: public, max-age=300`).
+
 ### `GET /api/items/:id`
 Fetch single listing details with attached gallery images and anonymized reporter info.
 - **Response `200 OK`**:
@@ -131,6 +144,12 @@ Submit a new lost or found report. Automatically triggers matching engine.
   "item": { "id": "...", "title": "..." }
 }
 ```
+*(Triggers non-blocking background matching queue without delaying `201` creation).*
+
+### `PATCH /api/items/:id`
+Updates an existing item listing (owner or admin only). Automatically refreshes `normalized_tokens` and triggers incremental re-matching ONLY when matching-relevant fields (`title`, `description`, `category_id`, `color`, `brand`, `latitude`, `longitude`, `date_occurred`, `location_city`, `status`) change.
+- **Auth Required**: Yes (`Bearer <token>`)
+- **Response `200 OK`**: `{ "item": { ... }, "rematchQueued": true }`
 
 ### `DELETE /api/items/:id`
 Deletes an item listing. Authorized only for item owner or platform administrators.
@@ -145,14 +164,27 @@ Deletes an item listing. Authorized only for item owner or platform administrato
 ## 4. Matching Engine
 
 ### `POST /api/matches/compute/:itemId`
-Executes weighted rule-based scorer for the item against active opposite candidates.
-- **Response `200 OK`**:
+Executes weighted rule-based scorer against SQL-prefiltered candidates (capped at 50). Supports `?async=true` (or JSON `{ "async": true }`) to enqueue an idempotent job in `match_jobs` and return `202 Accepted` immediately.
+- **Response `200 OK`** (sync):
 ```json
 {
   "success": true,
   "matchesFound": 2
 }
 ```
+- **Response `202 Accepted`** (`?async=true`):
+```json
+{
+  "success": true,
+  "queued": true,
+  "itemId": "..."
+}
+```
+
+### `POST /api/matches/sweep`
+Triggers a background re-match sweep over recent open items without existing matches (admin only).
+- **Auth Required**: Yes (`Bearer <token>`, role `admin`)
+- **Response `202 Accepted`**: `{ "success": true, "processed": 10 }`
 
 ### `GET /api/matches`
 Lists all candidate matches for items owned by the authenticated caller.

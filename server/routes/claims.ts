@@ -8,8 +8,19 @@ import { sendNotification } from '../services/notificationService.js';
 import { checkUserFraudRules, evaluateClaimFraudRules } from '../services/fraudDetection.js';
 import { computeVerificationMatch } from '../services/verificationMatch.js';
 import { redactSensitiveData } from '../services/redaction.js';
+import { setNoStoreHeaders } from '../utils/cache.js';
+import { sendGentleReminders } from '../services/reminders.js';
 
 export const claimsRouter = Router();
+
+let lastReminderSweepAt = 0;
+function triggerThrottledReminders() {
+  const now = Date.now();
+  if (now - lastReminderSweepAt > 30 * 60 * 1000) {
+    lastReminderSweepAt = now;
+    sendGentleReminders().catch(() => {});
+  }
+}
 
 const createClaimSchema = z.object({
   item_id: z.string().uuid(),
@@ -281,9 +292,11 @@ claimsRouter.post(
 
 // GET /api/claims - Get claims for current user (claims submitted by me & received on my found items)
 claimsRouter.get('/', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  setNoStoreHeaders(res);
   if (!isServerSupabaseConfigured) {
     return res.json({ submittedClaims: [], receivedClaims: [] });
   }
+  triggerThrottledReminders();
 
   try {
     const userId = req.user!.id;

@@ -34,6 +34,7 @@ institutionsRouter.get('/', searchLimiter, async (req: Request, res: Response) =
     const institutions = await getNearbyInstitutions(lat, lng, radius, typesFilter, reqLang);
     const unnamedCount = institutions.filter((i) => i.isUnnamed).length;
 
+    res.setHeader('Cache-Control', 'public, max-age=300, stale-while-revalidate=600');
     res.json({
       institutions,
       count: institutions.length,

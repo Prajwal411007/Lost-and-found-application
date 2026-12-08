@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import {
   Search,
@@ -32,7 +32,7 @@ import { useCategories } from '@/hooks/useCategories';
 import { CategoryIcon } from '@/lib/categoryIcons';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { EmptyState } from '@/components/common/EmptyState';
-import { LeafletMap, MapMarker } from '@/components/common/LeafletMap';
+import { LeafletMap, MapMarker, MapBounds } from '@/components/common/LeafletMap';
 import { SkeletonCard } from '@/components/common/SkeletonCard';
 import { useVoiceSearch } from '@/hooks/useVoiceSearch';
 import { useFavorites } from '@/hooks/useFavorites';
@@ -81,8 +81,18 @@ export const BrowsePage: React.FC = () => {
   const viewParam = searchParams.get('view') === 'map' ? 'map' : 'list';
   const [viewMode, setViewMode] = useState<'list' | 'map'>(viewParam);
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({ lat: 37.7749, lng: -122.4194 });
+  const [mapBounds, setMapBounds] = useState<MapBounds>({
+    minLat: 37.65,
+    maxLat: 37.90,
+    minLng: -122.55,
+    maxLng: -122.30,
+  });
+  const [viewportItems, setViewportItems] = useState<any[]>([]);
+  const [isLoadingMap, setIsLoadingMap] = useState(false);
   const [mapMoved, setMapMoved] = useState(false);
   const [mapMovedCenter, setMapMovedCenter] = useState<{ lat: number; lng: number } | null>(null);
+  const mapAbortRef = useRef<AbortController | null>(null);
+  const mapDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const currentView = searchParams.get('view') === 'map' ? 'map' : 'list';
@@ -295,8 +305,78 @@ export const BrowsePage: React.FC = () => {
     return list;
   }, [items, nearMeParam, radiusParam, userCoords, sortByParam]);
 
+  // Fetch lightweight markers strictly within the visible map viewport (debounced + AbortController)
+  const fetchViewportMarkers = useCallback(
+    async (bounds: MapBounds) => {
+      if (mapAbortRef.current) {
+        mapAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      mapAbortRef.current = controller;
+      setIsLoadingMap(true);
+
+      try {
+        const params = new URLSearchParams({
+          minLat: bounds.minLat.toString(),
+          maxLat: bounds.maxLat.toString(),
+          minLng: bounds.minLng.toString(),
+          maxLng: bounds.maxLng.toString(),
+          limit: '200',
+        });
+        if (typeParam !== 'all') params.set('type', typeParam);
+        if (queryParam) params.set('q', queryParam);
+        if (dateRangeParam !== 'all') params.set('dateRange', dateRangeParam);
+        if (categoryParam) {
+          const matchedCat = categories.find((c) => c.slug === categoryParam);
+          if (matchedCat) params.set('category', matchedCat.id);
+        }
+
+        const res = await fetch(`/api/items/map-markers?${params.toString()}`, {
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const json = await res.json();
+          setViewportItems(json.markers || []);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('Map viewport query notice:', err);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsLoadingMap(false);
+        }
+      }
+    },
+    [typeParam, queryParam, dateRangeParam, categoryParam, categories]
+  );
+
+  // Sync map center with user geolocation when first switching to map view
+  useEffect(() => {
+    if (userCoords) {
+      setMapCenter({ lat: userCoords.latitude, lng: userCoords.longitude });
+      setMapBounds({
+        minLat: userCoords.latitude - 0.15,
+        maxLat: userCoords.latitude + 0.15,
+        minLng: userCoords.longitude - 0.15,
+        maxLng: userCoords.longitude + 0.15,
+      });
+    }
+  }, [userCoords]);
+
+  useEffect(() => {
+    if (viewMode === 'map') {
+      fetchViewportMarkers(mapBounds);
+    }
+    return () => {
+      if (mapDebounceRef.current) clearTimeout(mapDebounceRef.current);
+      if (mapAbortRef.current) mapAbortRef.current.abort();
+    };
+  }, [viewMode, typeParam, categoryParam, queryParam, dateRangeParam, fetchViewportMarkers]);
+
   const mapMarkers: MapMarker[] = useMemo(() => {
-    return displayItems
+    const sourceItems = viewportItems.length > 0 || viewMode === 'map' ? viewportItems : displayItems;
+    return sourceItems
       .filter((item) => item.latitude != null && item.longitude != null)
       .map((item) => {
         // Privacy: Coordinates rounded to 2 decimal places (~1km precision)
@@ -328,7 +408,7 @@ export const BrowsePage: React.FC = () => {
           popupHtml,
         };
       });
-  }, [displayItems]);
+  }, [viewportItems, displayItems, viewMode]);
 
   const totalPages = nearMeParam ? 1 : Math.ceil(totalCount / pageSize);
 
@@ -696,11 +776,24 @@ export const BrowsePage: React.FC = () => {
             center={[mapCenter.lat, mapCenter.lng]}
             zoom={12}
             height="560px"
-            onMapMoveEnd={(newCenter) => {
+            autoFitBounds={false}
+            enableClustering={true}
+            onMapMoveEnd={(newCenter, _zoom, bounds) => {
               setMapMoved(true);
               setMapMovedCenter(newCenter);
+              setMapBounds(bounds);
+              if (mapDebounceRef.current) clearTimeout(mapDebounceRef.current);
+              mapDebounceRef.current = setTimeout(() => {
+                fetchViewportMarkers(bounds);
+              }, 350);
             }}
           />
+          {isLoadingMap && (
+            <div className="absolute top-12 right-3 z-[1000] px-2.5 py-1 rounded-full bg-white/90 dark:bg-slate-800/90 text-[11px] font-semibold text-blue-600 shadow-sm flex items-center space-x-1.5">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>Updating area...</span>
+            </div>
+          )}
         </div>
       ) : isLoading ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">

@@ -34,5 +34,29 @@
     "average_rating": "Average Rating",
     "total_reviews": "Total Reviews",
     "no_reviews": "No thank-you notes received yet. When items are reunited, notes will appear here."
+  },
+  "find_matches_now": "Find matches now",
+  "matches_found_toast": "{{count}} match(es) found!",
+  "no_matches_yet": "No strong matches yet.",
+  "waiting": {
+    "title": "Waiting for you",
+    "subtitle": "Pending claim reviews and handover confirmations to speed up item return.",
+    "open_claims": "Review Queue",
+    "needs_review": "Needs claim review",
+    "needs_handover": "Confirm safe handover",
+    "confirm_handover_desc": "Claim approved — confirm handover when received",
+    "review_btn": "Review",
+    "confirm_btn": "Confirm"
+  },
+  "high_confidence": {
+    "title": "High-confidence matches",
+    "subtitle": "Strong matches prioritized by similarity, recency, and proximity.",
+    "view_all": "All Matches",
+    "match_label": "match"
+  },
+  "suggestions": {
+    "title": "Smart Suggestions for You",
+    "subtitle": "Live discoveries based on your active reports and area.",
+    "near_lost": "Items found near where you lost yours"
   }
 }

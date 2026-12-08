@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import {
   MapPin,
   Calendar,
@@ -30,6 +30,7 @@ import {
   Info,
   AlertCircle,
   HelpCircle,
+  Sparkles,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { generateLostItemPosterPdf } from '@/lib/posterGenerator';
@@ -47,6 +48,7 @@ import { triggerCelebrationConfetti } from '@/lib/confetti';
 
 export const ItemDetailsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
+  const [searchParams] = useSearchParams();
   const { user, profile, isAuthenticated } = useAuth();
   const navigate = useNavigate();
 
@@ -107,6 +109,18 @@ export const ItemDetailsPage: React.FC = () => {
   const [userClaim, setUserClaim] = useState<any | null>(null);
   const [approvedClaim, setApprovedClaim] = useState<any | null>(null);
   const [isConfirmingHandover, setIsConfirmingHandover] = useState(false);
+  const [handoverLocationType, setHandoverLocationType] = useState<'drop_off_desk' | 'public_place'>('public_place');
+  const [handoverNotes, setHandoverNotes] = useState('');
+  const [nearestDesk, setNearestDesk] = useState<{
+    name: string;
+    address?: string;
+    distanceKm: number;
+    opening_hours?: string;
+  } | null>(null);
+  const [isFindingMatches, setIsFindingMatches] = useState(false);
+  const [manualMatchNotice, setManualMatchNotice] = useState<string | null>(null);
+  const [userLostItems, setUserLostItems] = useState<Item[]>([]);
+  const [selectedPrefillLostId, setSelectedPrefillLostId] = useState<string>('');
   const [isDisputeModalOpen, setIsDisputeModalOpen] = useState(false);
   const [disputeReason, setDisputeReason] = useState('');
   const [isSubmittingDispute, setIsSubmittingDispute] = useState(false);
@@ -212,6 +226,158 @@ export const ItemDetailsPage: React.FC = () => {
 
     loadItem();
   }, [id, user]);
+
+  // Auto-open claim modal when navigated with ?claim=1 (e.g. from notification action)
+  useEffect(() => {
+    if (
+      searchParams.get('claim') === '1' &&
+      item &&
+      item.type === 'found' &&
+      item.status !== 'returned' &&
+      !isOwner &&
+      (!userClaim || userClaim.status === 'rejected') &&
+      isAuthenticated
+    ) {
+      setClaimStep(1);
+      setIsClaimModalOpen(true);
+    }
+  }, [searchParams, item, isOwner, userClaim, isAuthenticated]);
+
+  // Pre-fill lost report data when Claim Modal opens on a found item
+  const applyLostReportPrefill = (lost: Item) => {
+    setSelectedPrefillLostId(lost.id);
+    const marksParts = [lost.attributes?.color, lost.attributes?.brand, lost.description]
+      .filter(Boolean)
+      .join(' — ')
+      .slice(0, 160);
+    const placeParts = [
+      lost.date_occurred ? formatDate(lost.date_occurred) : '',
+      lost.location_landmark || lost.location_city,
+    ]
+      .filter(Boolean)
+      .join(' near ');
+    setClaimAnswers((prev) => ({
+      ...prev,
+      marks: prev.marks || marksParts,
+      date_place: prev.date_place || placeParts,
+    }));
+    if (!claimProof) {
+      setClaimProof(lost.title ? `${lost.title}${lost.attributes?.brand ? ` (${lost.attributes.brand})` : ''}` : '');
+    }
+  };
+
+  useEffect(() => {
+    if (!isClaimModalOpen || !user || !item || item.type !== 'found' || !isSupabaseConfigured || !supabase) {
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const { data } = await supabase
+        .from('items')
+        .select('id, title, description, location_city, location_landmark, date_occurred, attributes, category_id')
+        .eq('user_id', user.id)
+        .eq('type', 'lost')
+        .eq('status', 'open')
+        .order('created_at', { ascending: false })
+        .limit(10);
+      if (cancelled || !data || data.length === 0) return;
+      const typed = data as unknown as Item[];
+      setUserLostItems(typed);
+      const preferred = typed.find((l) => l.category_id === item.category_id) || typed[0];
+      if (preferred && !selectedPrefillLostId) {
+        applyLostReportPrefill(preferred);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isClaimModalOpen, user, item]);
+
+  // Load nearest verified drop-off desk for Quick Handover
+  useEffect(() => {
+    if (!approvedClaim || !item) return;
+    setHandoverLocationType(item.held_at_desk ? 'drop_off_desk' : 'public_place');
+    let cancelled = false;
+    fetch('/api/organizations')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.organizations?.length) return;
+        const orgs = data.organizations as Array<{
+          name: string;
+          address?: string;
+          lat?: number;
+          lng?: number;
+          opening_hours?: string;
+        }>;
+        const itemLat = item.latitude ?? null;
+        const itemLng = item.longitude ?? null;
+        const toRad = (d: number) => (d * Math.PI) / 180;
+        const calcKm = (la1: number, lo1: number, la2: number, lo2: number) => {
+          const R = 6371;
+          const dLat = toRad(la2 - la1);
+          const dLng = toRad(lo2 - lo1);
+          const a =
+            Math.sin(dLat / 2) ** 2 +
+            Math.cos(toRad(la1)) * Math.cos(toRad(la2)) * Math.sin(dLng / 2) ** 2;
+          return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        };
+        let best = orgs[0];
+        let bestDist = 0;
+        if (itemLat !== null && itemLng !== null) {
+          bestDist = Infinity;
+          for (const org of orgs) {
+            if (typeof org.lat === 'number' && typeof org.lng === 'number') {
+              const d = calcKm(itemLat, itemLng, org.lat, org.lng);
+              if (d < bestDist) {
+                bestDist = d;
+                best = org;
+              }
+            }
+          }
+        }
+        setNearestDesk({
+          name: best.name,
+          address: best.address,
+          distanceKm: Number.isFinite(bestDist) ? Math.round(bestDist * 10) / 10 : 0,
+          opening_hours: best.opening_hours,
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [approvedClaim?.id, item?.id]);
+
+  const handleFindMatchesNow = async () => {
+    if (!item || !isSupabaseConfigured || !supabase) return;
+    setIsFindingMatches(true);
+    setManualMatchNotice(null);
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      const res = await fetch(`/api/matches/compute/${item.id}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Match check failed');
+      const count = data.matchesFound ?? 0;
+      setManualMatchNotice(
+        count > 0
+          ? t('item:actions.matches_found_notice', {
+              count,
+              defaultValue: 'Found {{count}} potential match(es)! Review them on your Dashboard.',
+            })
+          : t('item:actions.no_matches_yet', 'No strong matches yet — we will alert you automatically when a match is reported.')
+      );
+    } catch (err: any) {
+      setManualMatchNotice(err.message || 'Unable to check matches right now.');
+    } finally {
+      setIsFindingMatches(false);
+    }
+  };
 
   const handleToggleSave = async () => {
     if (!user) {
@@ -374,7 +540,8 @@ export const ItemDetailsPage: React.FC = () => {
           Authorization: `Bearer ${session?.access_token}`,
         },
         body: JSON.stringify({
-          location_type: item?.held_at_desk ? 'dropoff_desk' : 'public_place',
+          handover_location_type: handoverLocationType,
+          handover_notes: handoverNotes.trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -762,13 +929,36 @@ export const ItemDetailsPage: React.FC = () => {
                   Manage Your Listing
                 </p>
                 {item.status !== 'returned' && (
-                  <button
-                    onClick={handleMarkReturned}
-                    className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition flex items-center justify-center shadow-sm"
-                  >
-                    <CheckCircle2 className="w-4 h-4 mr-2" />
-                    Mark as Returned / Resolved
-                  </button>
+                  <>
+                    <button
+                      onClick={handleFindMatchesNow}
+                      disabled={isFindingMatches}
+                      className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 hover:bg-teal-100 dark:hover:bg-teal-900/50 transition flex items-center justify-center shadow-xs disabled:opacity-60 cursor-pointer"
+                    >
+                      <Sparkles className="w-4 h-4 mr-2" />
+                      {isFindingMatches
+                        ? t('item:actions.finding_matches', 'Scanning for matches...')
+                        : t('item:actions.find_matches_now', 'Find matches now')}
+                    </button>
+                    {manualMatchNotice && (
+                      <div className="p-2.5 rounded-xl bg-teal-50/80 dark:bg-teal-950/40 border border-teal-200 dark:border-teal-800 text-xs text-teal-800 dark:text-teal-200 flex items-center justify-between gap-2">
+                        <span>{manualMatchNotice}</span>
+                        <Link
+                          to="/dashboard?tab=matches"
+                          className="shrink-0 font-bold underline hover:text-teal-600"
+                        >
+                          {t('common:actions.view', 'View')}
+                        </Link>
+                      </div>
+                    )}
+                    <button
+                      onClick={handleMarkReturned}
+                      className="w-full py-2.5 px-4 rounded-xl text-sm font-bold text-white bg-emerald-600 hover:bg-emerald-700 transition flex items-center justify-center shadow-sm"
+                    >
+                      <CheckCircle2 className="w-4 h-4 mr-2" />
+                      Mark as Returned / Resolved
+                    </button>
+                  </>
                 )}
                 <div className="grid grid-cols-2 gap-2 pt-1">
                   <Link
@@ -896,6 +1086,74 @@ export const ItemDetailsPage: React.FC = () => {
                     <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
                       {t('claims:handover.instructions', 'For safety, meet inside a busy public place or verified campus desk. Both parties must confirm handover to complete.')}
                     </p>
+
+                    {item.status !== 'returned' && (
+                      <div className="space-y-2 p-2.5 bg-white/80 dark:bg-slate-900/60 rounded-lg border border-emerald-100 dark:border-emerald-900/40">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                          {t('claims:handover.quick_setup', 'Quick Handover Setup')}
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setHandoverLocationType('drop_off_desk')}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition text-left cursor-pointer ${
+                              handoverLocationType === 'drop_off_desk'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            {t('claims:handover.desk_option', 'Verified Desk')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setHandoverLocationType('public_place')}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition text-left cursor-pointer ${
+                              handoverLocationType === 'public_place'
+                                ? 'bg-emerald-600 text-white border-emerald-600'
+                                : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                            }`}
+                          >
+                            {t('claims:handover.public_option', 'Busy Public Place')}
+                          </button>
+                        </div>
+                        {handoverLocationType === 'drop_off_desk' && nearestDesk && (
+                          <div className="text-[11px] text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1.5 rounded-md border border-emerald-200/60 dark:border-emerald-800/50">
+                            <strong>{t('claims:handover.nearest_desk', 'Nearest desk:')}</strong> {nearestDesk.name}
+                            {nearestDesk.distanceKm > 0 ? ` (~${nearestDesk.distanceKm} km)` : ''}
+                            {nearestDesk.opening_hours ? ` • ${nearestDesk.opening_hours}` : ''}
+                          </div>
+                        )}
+                        <div className="flex flex-wrap gap-1">
+                          {[
+                            t('claims:handover.slot_today_5pm', 'Today 5:00 PM'),
+                            t('claims:handover.slot_tomorrow_noon', 'Tomorrow 12:30 PM'),
+                            t('claims:handover.slot_tomorrow_4pm', 'Tomorrow 4:00 PM'),
+                          ].map((slot) => (
+                            <button
+                              key={slot}
+                              type="button"
+                              onClick={() =>
+                                setHandoverNotes(
+                                  nearestDesk && handoverLocationType === 'drop_off_desk'
+                                    ? `${slot} at ${nearestDesk.name}`
+                                    : slot
+                                )
+                              }
+                              className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 dark:bg-slate-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 cursor-pointer"
+                            >
+                              {slot}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="text"
+                          value={handoverNotes}
+                          onChange={(e) => setHandoverNotes(e.target.value)}
+                          placeholder={t('claims:handover.notes_placeholder', 'Optional meetup time or desk note...')}
+                          className="w-full px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                        />
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-2 p-2.5 bg-white/80 dark:bg-slate-900/60 rounded-lg border border-emerald-100 dark:border-emerald-900/40 text-[11px]">
                       <div>
@@ -1221,6 +1479,31 @@ export const ItemDetailsPage: React.FC = () => {
                         {t('claims:modal.private_notice', 'Answer as specifically as possible. The finder keeps certain details hidden to verify the real owner.')}
                       </span>
                     </div>
+
+                    {userLostItems.length > 0 && (
+                      <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                        <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                          {t('claims:modal.prefill_from_lost', 'Quick-fill from your lost report')}
+                        </label>
+                        <select
+                          value={selectedPrefillLostId}
+                          onChange={(e) => {
+                            const picked = userLostItems.find((l) => l.id === e.target.value);
+                            if (picked) {
+                              setClaimAnswers((prev) => ({ ...prev, marks: '', date_place: '' }));
+                              applyLostReportPrefill(picked);
+                            }
+                          }}
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        >
+                          {userLostItems.map((l) => (
+                            <option key={l.id} value={l.id}>
+                              {l.title} ({formatDate(l.date_occurred)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">

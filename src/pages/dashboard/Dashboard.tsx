@@ -67,7 +67,9 @@ export const DashboardPage: React.FC = () => {
   const [finderNotes, setFinderNotes] = useState('');
   const [isProcessingClaim, setIsProcessingClaim] = useState(false);
   const [generatingPosterId, setGeneratingPosterId] = useState<string | null>(null);
-  const { t } = useTranslation(['item', 'claims', 'dashboard', 'common']);
+  const [findingMatchItemId, setFindingMatchItemId] = useState<string | null>(null);
+  const [matchNotice, setMatchNotice] = useState<{ itemId: string; text: string } | null>(null);
+  const { t } = useTranslation(['item', 'claims', 'dashboard', 'common', 'notifications']);
 
   const handleDownloadPoster = async (item: Item) => {
     setGeneratingPosterId(item.id);
@@ -122,26 +124,45 @@ export const DashboardPage: React.FC = () => {
           setFoundItems(userItems.filter((i) => i.type === 'found') as Item[]);
         }
 
-        // 2. Fetch matches
-        const { data: userMatches } = await supabase
-          .from('matches')
-          .select(`
-            *,
-            lost_item:items!matches_lost_item_id_fkey(*, category:categories(*)),
-            found_item:items!matches_found_item_id_fkey(*, category:categories(*))
-          `)
-          .neq('status', 'dismissed')
-          .order('score', { ascending: false });
+        // 2. Fetch matches (prefer ranked /api/matches with recency+proximity boost, fallback to direct Supabase)
+        const session = (await supabase.auth.getSession()).data.session;
+        let loadedRankedMatches = false;
+        if (session) {
+          try {
+            const mRes = await fetch('/api/matches', {
+              headers: { Authorization: `Bearer ${session.access_token}` },
+            });
+            if (mRes.ok) {
+              const mData = await mRes.json();
+              if (Array.isArray(mData.matches)) {
+                setMatches(mData.matches as Match[]);
+                loadedRankedMatches = true;
+              }
+            }
+          } catch {
+            // fallback below
+          }
+        }
+        if (!loadedRankedMatches) {
+          const { data: userMatches } = await supabase
+            .from('matches')
+            .select(`
+              *,
+              lost_item:items!matches_lost_item_id_fkey(*, category:categories(*)),
+              found_item:items!matches_found_item_id_fkey(*, category:categories(*))
+            `)
+            .neq('status', 'dismissed')
+            .order('score', { ascending: false });
 
-        if (userMatches) {
-          const filtered = userMatches.filter(
-            (m: any) => m.lost_item?.user_id === user.id || m.found_item?.user_id === user.id
-          );
-          setMatches(filtered as Match[]);
+          if (userMatches) {
+            const filtered = userMatches.filter(
+              (m: any) => m.lost_item?.user_id === user.id || m.found_item?.user_id === user.id
+            );
+            setMatches(filtered as Match[]);
+          }
         }
 
         // 3. Fetch claims via secured backend API
-        const session = (await supabase.auth.getSession()).data.session;
         if (session) {
           try {
             const claimsRes = await fetch('/api/claims', {
@@ -210,6 +231,29 @@ export const DashboardPage: React.FC = () => {
     };
 
     loadDashboardData();
+
+    // Instant Realtime notifications feed on Dashboard
+    if (!isSupabaseConfigured || !supabase || !user) return;
+    const channel = supabase
+      .channel(`dashboard-notifs-${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          const row = payload.new as AppNotification;
+          setNotifications((prev) => (prev.some((n) => n.id === row.id) ? prev : [row, ...prev]));
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase?.removeChannel(channel);
+    };
   }, [user]);
 
   if (!isConfigured) {
@@ -246,6 +290,45 @@ export const DashboardPage: React.FC = () => {
   const handleDismissMatch = async (matchId: string) => {
     await supabase.from('matches').update({ status: 'dismissed' }).eq('id', matchId);
     setMatches((prev) => prev.filter((m) => m.id !== matchId));
+  };
+
+  const handleFindMatchesForItem = async (itemId: string) => {
+    if (!isSupabaseConfigured || !supabase) return;
+    setFindingMatchItemId(itemId);
+    setMatchNotice(null);
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      const res = await fetch(`/api/matches/compute/${itemId}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Match scan failed');
+      const count = data.matchesFound ?? 0;
+      setMatchNotice({
+        itemId,
+        text:
+          count > 0
+            ? t('dashboard:matches_found_toast', { count, defaultValue: '{{count}} match(es) found!' })
+            : t('dashboard:no_matches_yet', 'No strong matches yet.'),
+      });
+      if (session && count > 0) {
+        const mRes = await fetch('/api/matches', {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        if (mRes.ok) {
+          const mData = await mRes.json();
+          if (Array.isArray(mData.matches)) setMatches(mData.matches as Match[]);
+        }
+      }
+    } catch (err: any) {
+      setMatchNotice({ itemId, text: err.message || 'Scan failed' });
+    } finally {
+      setFindingMatchItemId(null);
+    }
   };
 
   const handleOpenClaimReview = async (claim: Claim) => {
@@ -441,6 +524,154 @@ export const DashboardPage: React.FC = () => {
         ))}
       </div>
 
+      {/* Waiting For You Strip (Pending Claims & Handovers) */}
+      {(() => {
+        const waitingClaims = receivedClaims.filter(
+          (c) =>
+            c.status === 'pending' ||
+            ((c.status === 'approved' || c.status === 'handover_pending') && !c.finder_confirmed_handover)
+        );
+        const waitingHandovers = submittedClaims.filter(
+          (c) => (c.status === 'approved' || c.status === 'handover_pending') && !c.claimant_confirmed_handover
+        );
+        const totalWaiting = waitingClaims.length + waitingHandovers.length;
+        if (totalWaiting === 0) return null;
+        return (
+          <div className="bg-amber-50/90 dark:bg-amber-950/30 p-4 rounded-3xl border border-amber-200 dark:border-amber-800/60 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="p-1.5 rounded-xl bg-amber-500 text-white">
+                  <Clock className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {t('dashboard:waiting.title', 'Waiting for you')} ({totalWaiting})
+                  </h3>
+                  <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80">
+                    {t('dashboard:waiting.subtitle', 'Pending claim reviews and handover confirmations to speed up item return.')}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setTab('claims')}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white transition cursor-pointer"
+              >
+                {t('dashboard:waiting.open_claims', 'Review Queue')}
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              {waitingClaims.slice(0, 2).map((c) => {
+                const ageHours = (Date.now() - new Date(c.created_at).getTime()) / (1000 * 60 * 60);
+                return (
+                  <div
+                    key={c.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-white dark:bg-slate-900/80 border border-amber-200/70 dark:border-amber-900/50 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-bold text-slate-800 dark:text-slate-100 block truncate">
+                        {(c as any).item?.title || 'Item Claim'}
+                      </span>
+                      <span className="text-[11px] text-slate-500 flex items-center gap-1">
+                        {c.status === 'pending'
+                          ? t('dashboard:waiting.needs_review', 'Needs claim review')
+                          : t('dashboard:waiting.needs_handover', 'Confirm safe handover')}
+                        {ageHours >= 24 && (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-100 dark:bg-amber-900 text-amber-800 dark:text-amber-200 text-[10px] font-bold">
+                            24h+
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => (c.status === 'pending' ? handleOpenClaimReview(c) : navigate(`/items/${c.item_id}`))}
+                      className="shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                    >
+                      {c.status === 'pending' ? t('dashboard:waiting.review_btn', 'Review') : t('dashboard:waiting.confirm_btn', 'Confirm')}
+                    </button>
+                  </div>
+                );
+              })}
+              {waitingHandovers.slice(0, 2).map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-white dark:bg-slate-900/80 border border-emerald-200/70 dark:border-emerald-900/50 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-slate-800 dark:text-slate-100 block truncate">
+                      {(c as any).item?.title || 'Approved Handover'}
+                    </span>
+                    <span className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                      {t('dashboard:waiting.confirm_handover_desc', 'Claim approved — confirm handover when received')}
+                    </span>
+                  </div>
+                  <Link
+                    to={`/items/${c.item_id}`}
+                    className="shrink-0 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-600 text-white hover:bg-emerald-700"
+                  >
+                    {t('dashboard:waiting.confirm_btn', 'Confirm')}
+                  </Link>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* High-Confidence Matches Strip (score >= 75) */}
+      {(() => {
+        const highConfidence = matches.filter((m) => Number(m.score) >= 75).slice(0, 4);
+        if (highConfidence.length === 0) return null;
+        return (
+          <div className="bg-emerald-50/70 dark:bg-emerald-950/25 p-4 rounded-3xl border border-emerald-200/80 dark:border-emerald-800/50 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="p-1.5 rounded-xl bg-emerald-600 text-white">
+                  <Sparkles className="w-4 h-4" />
+                </span>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {t('dashboard:high_confidence.title', 'High-confidence matches')}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {t('dashboard:high_confidence.subtitle', 'Strong matches prioritized by similarity, recency, and proximity.')}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setTab('matches')}
+                className="text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:underline cursor-pointer"
+              >
+                {t('dashboard:high_confidence.view_all', 'All Matches')} →
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {highConfidence.map((m) => {
+                const other = m.lost_item?.user_id === user?.id ? m.found_item : m.lost_item;
+                if (!other) return null;
+                return (
+                  <Link
+                    key={m.id}
+                    to={`/items/${other.id}`}
+                    className="p-3 rounded-2xl bg-white dark:bg-slate-900/80 border border-emerald-200/60 dark:border-emerald-800/50 hover:border-emerald-500 transition space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200">
+                        {Math.round(Number(m.score))}% {t('dashboard:high_confidence.match_label', 'match')}
+                      </span>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                    </div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white line-clamp-1">{other.title}</p>
+                    <p className="text-[11px] text-slate-500 line-clamp-1">
+                      {other.location_city || other.location_landmark || 'Nearby'}
+                    </p>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Smart Suggestions Strip */}
       {(smartSuggestions.nearLostReports.length > 0 || smartSuggestions.helpCandidates.length > 0) && (
         <div className="bg-gradient-to-r from-teal-50/80 via-blue-50/80 to-indigo-50/80 dark:from-slate-800/90 dark:via-slate-800/80 dark:to-blue-950/40 p-4 sm:p-5 rounded-3xl border border-teal-200/60 dark:border-slate-700 space-y-4 shadow-xs">
@@ -528,6 +759,23 @@ export const DashboardPage: React.FC = () => {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {matchNotice && (
+        <div className="p-3 rounded-2xl bg-teal-50 dark:bg-teal-950/50 border border-teal-200 dark:border-teal-800 text-xs text-teal-800 dark:text-teal-200 flex items-center justify-between gap-3">
+          <span>{matchNotice.text}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setTab('matches')}
+              className="font-bold underline hover:text-teal-600 cursor-pointer"
+            >
+              {t('dashboard:high_confidence.view_all', 'All Matches')}
+            </button>
+            <button onClick={() => setMatchNotice(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       )}
@@ -622,6 +870,16 @@ export const DashboardPage: React.FC = () => {
                           <Eye className="w-3.5 h-3.5 mr-1" /> View Listing
                         </Link>
                         <div className="flex items-center space-x-1">
+                          {item.status !== 'returned' && (
+                            <button
+                              onClick={() => handleFindMatchesForItem(item.id)}
+                              disabled={findingMatchItemId === item.id}
+                              className="p-1.5 text-xs text-teal-600 hover:bg-teal-50 dark:hover:bg-slate-700/50 rounded-lg disabled:opacity-50 cursor-pointer"
+                              title={t('dashboard:find_matches_now', 'Find matches now')}
+                            >
+                              <Sparkles className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             onClick={() => handleDownloadPoster(item)}
                             disabled={generatingPosterId === item.id}
@@ -722,6 +980,16 @@ export const DashboardPage: React.FC = () => {
                           <Eye className="w-3.5 h-3.5 mr-1" /> View Listing
                         </Link>
                         <div className="flex items-center space-x-1">
+                          {item.status !== 'returned' && (
+                            <button
+                              onClick={() => handleFindMatchesForItem(item.id)}
+                              disabled={findingMatchItemId === item.id}
+                              className="p-1.5 text-xs text-teal-600 hover:bg-teal-50 dark:hover:bg-slate-700/50 rounded-lg disabled:opacity-50 cursor-pointer"
+                              title={t('dashboard:find_matches_now', 'Find matches now')}
+                            >
+                              <Sparkles className="w-4 h-4" />
+                            </button>
+                          )}
                           <Link
                             to={`/items/${item.id}/edit`}
                             className="p-1.5 text-xs text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-700/50 rounded-lg"
@@ -815,13 +1083,12 @@ export const DashboardPage: React.FC = () => {
                             <span className="flex items-center space-x-1.5">
                               <Sparkles className="w-3.5 h-3.5 text-blue-500" />
                               <span>Why this match?</span>
-                              <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-extrabold uppercase ${
-                                tier.tier === 'High'
-                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                  : tier.tier === 'Medium'
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-extrabold uppercase ${tier.tier === 'High'
+                                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : tier.tier === 'Medium'
                                   ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
                                   : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
-                              }`}>
+                                }`}>
                                 {tier.tier} Confidence
                               </span>
                             </span>
@@ -1107,8 +1374,32 @@ export const DashboardPage: React.FC = () => {
                       <span className="text-[11px] text-slate-400 block">{formatRelativeTime(n.created_at)}</span>
                     </div>
 
-                    <div className="flex items-center space-x-2">
-                      {n.link_url && (
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {n.type === 'match_found' && n.link_url && (
+                        <>
+                          <Link
+                            to={n.link_url}
+                            className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-lg"
+                          >
+                            {t('notifications:actions.view_match', 'View match')}
+                          </Link>
+                          <Link
+                            to="/messages"
+                            className="px-2.5 py-1 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 text-slate-700 dark:text-slate-200 text-xs font-semibold rounded-lg hover:bg-slate-50"
+                          >
+                            {t('notifications:actions.message_finder', 'Message finder')}
+                          </Link>
+                          {n.link_url.startsWith('/items/') && (
+                            <Link
+                              to={`${n.link_url}?claim=1`}
+                              className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold rounded-lg"
+                            >
+                              {t('notifications:actions.start_claim', 'Start claim')}
+                            </Link>
+                          )}
+                        </>
+                      )}
+                      {n.type !== 'match_found' && n.link_url && (
                         <Link
                           to={n.link_url}
                           className="px-3 py-1 bg-white dark:bg-slate-700 border text-xs font-semibold rounded-lg hover:bg-slate-50"
@@ -1119,7 +1410,7 @@ export const DashboardPage: React.FC = () => {
                       {!n.read && (
                         <button
                           onClick={() => handleMarkNotificationRead(n.id)}
-                          className="text-xs text-blue-600 hover:underline"
+                          className="text-xs text-blue-600 hover:underline cursor-pointer"
                         >
                           Mark Read
                         </button>

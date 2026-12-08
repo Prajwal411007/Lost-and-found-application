@@ -13,7 +13,9 @@
     "start": "node dist-server/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
-    "i18n:check": "node scripts/check-i18n.js"
+    "i18n:check": "node scripts/check-i18n.js",
+    "bench": "tsx scripts/bench.ts",
+    "bench:clean": "tsx scripts/bench.ts --clean-only"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.1",

@@ -23,7 +23,11 @@
     "share_copied": "Link copied to clipboard!",
     "print_tag": "Print QR Tag",
     "mark_returned": "Mark as Returned",
-    "download_poster": "Download Poster"
+    "download_poster": "Download Poster",
+    "find_matches_now": "Find matches now",
+    "finding_matches": "Scanning for matches...",
+    "matches_found_notice": "Found {{count}} potential match(es)! Review them on your Dashboard.",
+    "no_matches_yet": "No strong matches yet — we will alert you automatically when a match is reported."
   },
   "poster": {
     "lost_header": "LOST ITEM",

@@ -1,9 +1,12 @@
 import { Router, Request, Response } from 'express';
 import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js';
+import { sendPublicCachedJson } from '../utils/cache.js';
 
 export const statsRouter = Router();
 
-// GET /api/stats - Public live statistics (database backed, no hardcoding)
+const STATS_TTL_MS = 60 * 1000; // 60s
+
+// GET /api/stats - Public live statistics (database backed, cached 60s)
 statsRouter.get('/', async (req: Request, res: Response) => {
   if (!isServerSupabaseConfigured) {
     return res.json({
@@ -16,54 +19,73 @@ statsRouter.get('/', async (req: Request, res: Response) => {
   }
 
   try {
-    const { count: totalReported } = await supabaseAdmin
-      .from('items')
-      .select('*', { count: 'exact', head: true });
+    return await sendPublicCachedJson(req, res, {
+      cacheKey: 'stats:overview',
+      ttlMs: STATS_TTL_MS,
+      maxAgeSeconds: 60,
+      swrSeconds: 120,
+      fetcher: async () => {
+        // Prefer pre-aggregated platform_insights view for instant O(1) read on 50k+ rows
+        const { data: insightView } = await supabaseAdmin
+          .from('platform_insights')
+          .select('*')
+          .maybeSingle();
 
-    const { count: itemsReturned } = await supabaseAdmin
-      .from('items')
-      .select('*', { count: 'exact', head: true })
-      .eq('status', 'returned');
+        const { count: activeMatches } = await supabaseAdmin
+          .from('matches')
+          .select('*', { count: 'exact', head: true });
 
-    const { count: activeMatches } = await supabaseAdmin
-      .from('matches')
-      .select('*', { count: 'exact', head: true });
+        if (insightView) {
+          return {
+            totalReported: insightView.total_reported || 0,
+            itemsReturned: insightView.items_returned || 0,
+            activeMatches: activeMatches || 0,
+            returnRate: Math.round(Number(insightView.return_rate_pct) || 0),
+            avgTimeToReturnHours: Number(insightView.avg_time_to_return_hours) || 0,
+          };
+        }
 
-    const total = totalReported || 0;
-    const returned = itemsReturned || 0;
-    const returnRate = total > 0 ? Math.round((returned / total) * 100) : 0;
+        const [{ count: totalReported }, { count: itemsReturned }] = await Promise.all([
+          supabaseAdmin.from('items').select('*', { count: 'exact', head: true }),
+          supabaseAdmin.from('items').select('*', { count: 'exact', head: true }).eq('status', 'returned'),
+        ]);
 
-    // Calculate avg time to return
-    let avgHours = 0;
-    const { data: returnedItems } = await supabaseAdmin
-      .from('items')
-      .select('date_occurred, updated_at')
-      .eq('status', 'returned')
-      .limit(100);
+        const total = totalReported || 0;
+        const returned = itemsReturned || 0;
+        const returnRate = total > 0 ? Math.round((returned / total) * 100) : 0;
 
-    if (returnedItems && returnedItems.length > 0) {
-      let totalHours = 0;
-      let validCount = 0;
-      for (const item of returnedItems) {
-        if (item.date_occurred && item.updated_at) {
-          const diffMs = new Date(item.updated_at).getTime() - new Date(item.date_occurred).getTime();
-          if (diffMs > 0) {
-            totalHours += diffMs / (1000 * 60 * 60);
-            validCount++;
+        let avgHours = 0;
+        const { data: returnedItems } = await supabaseAdmin
+          .from('items')
+          .select('date_occurred, updated_at')
+          .eq('status', 'returned')
+          .limit(100);
+
+        if (returnedItems && returnedItems.length > 0) {
+          let totalHours = 0;
+          let validCount = 0;
+          for (const item of returnedItems) {
+            if (item.date_occurred && item.updated_at) {
+              const diffMs = new Date(item.updated_at).getTime() - new Date(item.date_occurred).getTime();
+              if (diffMs > 0) {
+                totalHours += diffMs / (1000 * 60 * 60);
+                validCount++;
+              }
+            }
+          }
+          if (validCount > 0) {
+            avgHours = Math.round((totalHours / validCount) * 10) / 10;
           }
         }
-      }
-      if (validCount > 0) {
-        avgHours = Math.round((totalHours / validCount) * 10) / 10;
-      }
-    }
 
-    res.json({
-      totalReported: total,
-      itemsReturned: returned,
-      activeMatches: activeMatches || 0,
-      returnRate,
-      avgTimeToReturnHours: avgHours,
+        return {
+          totalReported: total,
+          itemsReturned: returned,
+          activeMatches: activeMatches || 0,
+          returnRate,
+          avgTimeToReturnHours: avgHours,
+        };
+      },
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to fetch platform stats' });

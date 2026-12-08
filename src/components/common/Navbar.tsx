@@ -42,7 +42,7 @@ export const Navbar: React.FC = () => {
     setUserDropdownOpen(false);
   }, [location.pathname]);
 
-  // Fetch unread counts when authenticated
+  // Fetch unread counts and subscribe via Supabase Realtime (30s fallback polling)
   useEffect(() => {
     if (!isAuthenticated || !user || !isSupabaseConfigured || !supabase) return;
 
@@ -61,8 +61,29 @@ export const Navbar: React.FC = () => {
     };
 
     fetchCounts();
-    const interval = setInterval(fetchCounts, 30000); // Polling every 30s
-    return () => clearInterval(interval);
+
+    // Instant updates via Supabase Realtime when notifications arrive or are read
+    const channel = supabase
+      .channel(`navbar-notifications-${user.id}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${user.id}`,
+        },
+        () => {
+          fetchCounts();
+        }
+      )
+      .subscribe();
+
+    const interval = setInterval(fetchCounts, 30000); // Fallback polling every 30s
+    return () => {
+      clearInterval(interval);
+      supabase.removeChannel(channel);
+    };
   }, [isAuthenticated, user]);
 
   const handleSignOut = async () => {

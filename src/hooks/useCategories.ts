@@ -4,6 +4,18 @@ import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { Category } from '@/types';
 
 async function fetchCategories(): Promise<Category[]> {
+  try {
+    const res = await fetch('/api/items/categories');
+    if (res.ok) {
+      const json = await res.json();
+      if (Array.isArray(json.categories) && json.categories.length > 0) {
+        return json.categories as Category[];
+      }
+    }
+  } catch {
+    // Fallback to direct Supabase query if backend is unreachable
+  }
+
   if (!isSupabaseConfigured || !supabase) {
     throw new Error('Supabase client is not configured');
   }
@@ -26,19 +38,22 @@ async function fetchCategoryCounts(): Promise<Record<string, number>> {
   }
 
   try {
+    // Use pre-aggregated SQL view (24 rows) instead of scanning all items
     const { data, error } = await supabase
-      .from('items')
-      .select('category_id');
+      .from('item_category_stats')
+      .select('category_id, total_items');
 
-    if (error || !data) return {};
-
-    const counts: Record<string, number> = {};
-    for (const item of data) {
-      if (item.category_id) {
-        counts[item.category_id] = (counts[item.category_id] || 0) + 1;
+    if (!error && data) {
+      const counts: Record<string, number> = {};
+      for (const row of data as Array<{ category_id: string; total_items: number }>) {
+        if (row.category_id) {
+          counts[row.category_id] = Number(row.total_items) || 0;
+        }
       }
+      return counts;
     }
-    return counts;
+
+    return {};
   } catch (err) {
     console.warn('Error fetching category counts:', err);
     return {};

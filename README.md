@@ -126,7 +126,16 @@ Go to your Supabase project's **SQL Editor** and run the files in the following 
 9. `supabase/migrations/009_fraud_flags.sql`: Duplicate and fraud moderation flags.
 10. `supabase/migrations/010_item_reviews.sql`: Community thank-you reviews.
 11. `supabase/migrations/011_claim_verification_hardening.sql`: Hardened claim verification system (item private details with RLS, proof files, match scoring, mutual safe handover, temporary claim locks, immutable admin audit logs, and 90-day retention cleanup).
-12. `supabase/seed.sql` (Optional Demo Data): Creates test users in `auth.users`, profiles, sample items, realistic matches, and claims.
+12. `supabase/migrations/012_advanced_features_and_polish.sql`: Smarter matching columns (`image_phash`, `color`, `brand`, `confidence_tier`), community impact stories (`community_stories`), and quiet hours / weekly digest preferences.
+13. `supabase/migrations/013_fix_items_rls_and_grants.sql`: Ensures safe `authenticated`/`anon` table grants and RLS policies on `items`.
+14. `supabase/migrations/014_performance_matching_jobs_and_maps.sql`: Composite & geo bounding-box indexes, `search_vector` + `normalized_tokens` columns, `find_match_candidates` pre-filtering RPC, `match_jobs` background retry queue (RLS locked), and claim reminder tracking.
+15. `supabase/seed.sql` (Optional Demo Data): Creates test users in `auth.users`, profiles, sample items, realistic matches, and claims.
+
+Verify Postgres query plans in Supabase SQL Editor with `scripts/explain-queries.sql`, or run performance benchmarks locally against a temporary 50,000-item dataset with:
+```bash
+npm run bench
+npm run bench:clean
+```
 
 > [!CAUTION]
 > **DEMO ONLY — NEVER RUN SEED AGAINST PRODUCTION**  

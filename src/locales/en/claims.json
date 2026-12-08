@@ -56,7 +56,15 @@
     "confirm_button": "Confirm Handover",
     "you_confirmed": "You Confirmed",
     "report_problem": "Report Issue",
-    "confirm_success": "Handover confirmed!"
+    "confirm_success": "Handover confirmed!",
+    "quick_setup": "Quick Handover Setup",
+    "desk_option": "Verified Desk",
+    "public_option": "Busy Public Place",
+    "nearest_desk": "Nearest desk:",
+    "slot_today_5pm": "Today 5:00 PM",
+    "slot_tomorrow_noon": "Tomorrow 12:30 PM",
+    "slot_tomorrow_4pm": "Tomorrow 4:00 PM",
+    "notes_placeholder": "Optional meetup time or desk note..."
   },
   "dispute": {
     "modal_title": "Report Handover Problem / Dispute",
@@ -73,7 +81,8 @@
     "submitted_desc": "Your verification answers are encrypted and shared privately with the finder. You will receive a notification when reviewed.",
     "private_notice": "Answer as specifically as possible. The finder keeps certain details hidden to verify the real owner.",
     "next_proof": "Next: Attach Proof",
-    "next_review": "Next: Review & Submit"
+    "next_review": "Next: Review & Submit",
+    "prefill_from_lost": "Quick-fill from your lost report"
   },
   "questions": {
     "marks_label": "Describe any distinguishing marks, scratches, stickers, or damage:",

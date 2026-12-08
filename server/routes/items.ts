@@ -4,10 +4,12 @@ import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js
 import { requireAuth, optionalAuth, AuthenticatedRequest } from '../middleware/auth.js';
 import { validateBody, validateQuery } from '../middleware/validate.js';
 import { searchLimiter } from '../middleware/rateLimiter.js';
-import { matchingService } from '../services/matching/matchingService.js';
+import { enqueueMatchJob } from '../services/matching/matchQueue.js';
+import { extractNormalizedTokens } from '../services/matching/textSimilarity.js';
 import { redactSensitiveData } from '../services/redaction.js';
 import { findSimilarOpenItems, checkUserFraudRules } from '../services/fraudDetection.js';
 import { computePerceptualHash } from '../services/matching/imageHash.js';
+import { publicCache, sendPublicCachedJson } from '../utils/cache.js';
 
 export const itemsRouter = Router();
 
@@ -22,7 +24,118 @@ const searchItemsQuerySchema = z.object({
   limit: z.string().optional(),
 });
 
-// GET /api/items - Browse & search with server validation and rate limiting
+// GET /api/items/categories - Public cached categories list
+itemsRouter.get('/categories', async (req: Request, res: Response) => {
+  if (!isServerSupabaseConfigured) {
+    return res.json({ categories: [] });
+  }
+  try {
+    return await sendPublicCachedJson(req, res, {
+      cacheKey: 'categories:all',
+      ttlMs: 10 * 60 * 1000,
+      maxAgeSeconds: 600,
+      swrSeconds: 1800,
+      fetcher: async () => {
+        const { data, error } = await supabaseAdmin.from('categories').select('*').order('name');
+        if (error) throw error;
+        return { categories: data || [] };
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to fetch categories' });
+  }
+});
+
+const mapMarkersQuerySchema = z.object({
+  minLat: z.coerce.number().min(-90).max(90),
+  maxLat: z.coerce.number().min(-90).max(90),
+  minLng: z.coerce.number().min(-180).max(180),
+  maxLng: z.coerce.number().min(-180).max(180),
+  type: z.enum(['all', 'lost', 'found']).optional(),
+  category: z.string().optional(),
+  q: z.string().optional(),
+  dateRange: z.string().optional(),
+  limit: z.coerce.number().min(1).max(250).default(200),
+});
+
+// GET /api/items/map-markers - Viewport-scoped lightweight map markers (privacy rounded ~1km)
+itemsRouter.get(
+  '/map-markers',
+  searchLimiter,
+  validateQuery(mapMarkersQuerySchema),
+  async (req: Request, res: Response) => {
+    if (!isServerSupabaseConfigured) {
+      return res.json({ markers: [], total: 0 });
+    }
+
+    try {
+      const { minLat, maxLat, minLng, maxLng, type, category, q, dateRange, limit = 200 } = req.query as any;
+      const cacheKey = `items:map:${Number(minLat).toFixed(2)}:${Number(maxLat).toFixed(2)}:${Number(minLng).toFixed(2)}:${Number(maxLng).toFixed(2)}:${type || 'all'}:${category || ''}:${q || ''}:${dateRange || 'all'}:${limit}`;
+
+      return await sendPublicCachedJson(req, res, {
+        cacheKey,
+        ttlMs: 15 * 1000,
+        maxAgeSeconds: 15,
+        swrSeconds: 30,
+        fetcher: async () => {
+          let query = supabaseAdmin
+            .from('items')
+            .select(
+              'id, type, title, status, category_id, latitude, longitude, date_occurred, primary_image_url, location_city, location_landmark'
+            )
+            .neq('status', 'closed')
+            .gte('latitude', Number(minLat))
+            .lte('latitude', Number(maxLat))
+            .gte('longitude', Number(minLng))
+            .lte('longitude', Number(maxLng));
+
+          if (type && type !== 'all') {
+            query = query.eq('type', type);
+          }
+
+          if (category) {
+            query = query.eq('category_id', category);
+          }
+
+          if (q) {
+            query = query.or(`title.ilike.%${q}%,description.ilike.%${q}%`);
+          }
+
+          if (dateRange && dateRange !== 'all') {
+            const now = new Date();
+            let days = 0;
+            if (dateRange === 'today') days = 1;
+            if (dateRange === '7d') days = 7;
+            if (dateRange === '30d') days = 30;
+            if (days > 0) {
+              const startDate = new Date(now.setDate(now.getDate() - days)).toISOString().split('T')[0];
+              query = query.gte('date_occurred', startDate);
+            }
+          }
+
+          const { data, error } = await query
+            .order('created_at', { ascending: false })
+            .limit(Number(limit) || 200);
+
+          if (error) throw error;
+
+          // Round coordinates to 2 decimal places (~1km privacy precision)
+          const markers = (data || []).map((item: any) => ({
+            ...item,
+            latitude: Math.round(Number(item.latitude) * 100) / 100,
+            longitude: Math.round(Number(item.longitude) * 100) / 100,
+          }));
+
+          return { markers, total: markers.length };
+        },
+      });
+    } catch (err: any) {
+      res.status(503).json({ markers: [], total: 0, error: err.message || 'Map markers query failed' });
+    }
+  }
+);
+
+// GET /api/items - Browse & search with server validation, short TTL cache, and rate limiting
 itemsRouter.get(
   '/',
   searchLimiter,
@@ -34,67 +147,79 @@ itemsRouter.get(
 
     try {
       const { q, type, category, location, dateRange, sort, page = '1', limit = '12' } = req.query as any;
+      const cacheKey = `items:browse:${type || 'all'}:${category || ''}:${q || ''}:${location || ''}:${dateRange || 'all'}:${sort || 'newest'}:${page}:${limit}`;
 
-      let query = supabaseAdmin
-        .from('items')
-        .select('*, category:categories(*)', { count: 'exact' });
+      return await sendPublicCachedJson(req, res, {
+        cacheKey,
+        ttlMs: 15 * 1000,
+        maxAgeSeconds: 15,
+        swrSeconds: 30,
+        fetcher: async () => {
+          let query = supabaseAdmin
+            .from('items')
+            .select(
+              'id, user_id, type, title, description, category_id, status, location_country, location_state, location_city, location_landmark, latitude, longitude, date_occurred, primary_image_url, attributes, created_at, updated_at, category:categories(*)',
+              { count: 'estimated' }
+            );
 
-      if (type && type !== 'all') {
-        query = query.eq('type', type);
-      }
+          if (type && type !== 'all') {
+            query = query.eq('type', type);
+          }
 
-      if (category) {
-        query = query.eq('category_id', category);
-      }
+          if (category) {
+            query = query.eq('category_id', category);
+          }
 
-      if (q) {
-        query = query.or(`title.ilike.%${q}%,description.ilike.%${q}%`);
-      }
+          if (q) {
+            query = query.or(`title.ilike.%${q}%,description.ilike.%${q}%`);
+          }
 
-      if (location) {
-        query = query.or(
-          `location_city.ilike.%${location}%,location_state.ilike.%${location}%,location_country.ilike.%${location}%,location_landmark.ilike.%${location}%`
-        );
-      }
+          if (location) {
+            query = query.or(
+              `location_city.ilike.%${location}%,location_state.ilike.%${location}%,location_country.ilike.%${location}%,location_landmark.ilike.%${location}%`
+            );
+          }
 
-      if (dateRange && dateRange !== 'all') {
-        const now = new Date();
-        let days = 0;
-        if (dateRange === 'today') days = 1;
-        if (dateRange === '7d') days = 7;
-        if (dateRange === '30d') days = 30;
-        if (days > 0) {
-          const startDate = new Date(now.setDate(now.getDate() - days)).toISOString().split('T')[0];
-          query = query.gte('date_occurred', startDate);
-        }
-      }
+          if (dateRange && dateRange !== 'all') {
+            const now = new Date();
+            let days = 0;
+            if (dateRange === 'today') days = 1;
+            if (dateRange === '7d') days = 7;
+            if (dateRange === '30d') days = 30;
+            if (days > 0) {
+              const startDate = new Date(now.setDate(now.getDate() - days)).toISOString().split('T')[0];
+              query = query.gte('date_occurred', startDate);
+            }
+          }
 
-      if (sort === 'oldest') {
-        query = query.order('created_at', { ascending: true });
-      } else {
-        query = query.order('created_at', { ascending: false });
-      }
+          if (sort === 'oldest') {
+            query = query.order('created_at', { ascending: true });
+          } else {
+            query = query.order('created_at', { ascending: false });
+          }
 
-      const pageNum = parseInt(page, 10) || 1;
-      const pageSize = parseInt(limit, 10) || 12;
-      const from = (pageNum - 1) * pageSize;
-      const to = from + pageSize - 1;
+          const pageNum = parseInt(page, 10) || 1;
+          const pageSize = parseInt(limit, 10) || 12;
+          const from = (pageNum - 1) * pageSize;
+          const to = from + pageSize - 1;
 
-      const { data, count, error } = await query.range(from, to);
+          const { data, count, error } = await query.range(from, to);
 
-      if (error) {
-        return res.status(503).json({ items: [], total: 0, error: 'Database service unavailable' });
-      }
+          if (error) {
+            throw new Error('Database service unavailable');
+          }
 
-      res.json({
-        items: data || [],
-        total: count || 0,
-        page: pageNum,
-        pageSize,
-        totalPages: Math.ceil((count || 0) / pageSize),
+          return {
+            items: data || [],
+            total: count || 0,
+            page: pageNum,
+            pageSize,
+            totalPages: Math.ceil((count || 0) / pageSize),
+          };
+        },
       });
     } catch (err: any) {
-      res.status(503).json({ error: err.message || 'Database service temporarily unavailable' });
+      res.status(503).json({ items: [], total: 0, error: err.message || 'Database service temporarily unavailable' });
     }
   }
 );
@@ -177,7 +302,7 @@ const createItemSchema = z.object({
     .optional(),
 });
 
-// POST /api/items - Create item & trigger matching
+// POST /api/items - Create item, precompute tokens/pHash, return immediately & enqueue matching off-path
 itemsRouter.post(
   '/',
   requireAuth,
@@ -190,21 +315,41 @@ itemsRouter.post(
       const safeTitle = redactSensitiveData(itemData.title);
       const safeDescription = redactSensitiveData(itemData.description);
       const imagePhash = itemData.primary_image_url ? computePerceptualHash(itemData.primary_image_url) : null;
+      const normalizedTokens = extractNormalizedTokens(`${safeTitle} ${safeDescription}`);
 
-      const { data: createdItem, error } = await supabaseAdmin
+      const baseInsert = {
+        ...itemData,
+        title: safeTitle,
+        description: safeDescription,
+        image_phash: imagePhash,
+        user_id: userId,
+        status: 'open',
+      };
+
+      let createdItem: any = null;
+      let insertErr: any = null;
+
+      // Attempt insert with precomputed normalized_tokens (Migration 014) and fallback gracefully if pending
+      const withTokens = await supabaseAdmin
         .from('items')
-        .insert({
-          ...itemData,
-          title: safeTitle,
-          description: safeDescription,
-          image_phash: imagePhash,
-          user_id: userId,
-          status: 'open',
-        })
+        .insert({ ...baseInsert, normalized_tokens: normalizedTokens })
         .select()
         .single();
 
-      if (error) throw error;
+      if (withTokens.error && /normalized_tokens|column/i.test(withTokens.error.message || '')) {
+        const withoutTokens = await supabaseAdmin
+          .from('items')
+          .insert(baseInsert)
+          .select()
+          .single();
+        createdItem = withoutTokens.data;
+        insertErr = withoutTokens.error;
+      } else {
+        createdItem = withTokens.data;
+        insertErr = withTokens.error;
+      }
+
+      if (insertErr) throw insertErr;
 
       // Insert extra images if present
       if (images && images.length > 0 && createdItem) {
@@ -230,10 +375,12 @@ itemsRouter.post(
         }
       }
 
-      // Background match execution
-      matchingService.computeMatchesForItem(createdItem.id).catch((err) => {
-        console.warn('Match computation background notice:', err.message);
-      });
+      // Invalidate public read caches
+      publicCache.invalidatePrefix('items:');
+      publicCache.invalidatePrefix('stats:');
+
+      // Off-request-path background matching queue with retries & backoff
+      enqueueMatchJob(createdItem.id, 'item_created');
 
       // Background fraud check for rapid reports (> 5 / hr)
       checkUserFraudRules(userId).catch((err) => {
@@ -243,6 +390,118 @@ itemsRouter.post(
       res.status(201).json({ item: createdItem });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to create item' });
+    }
+  }
+);
+
+const updateItemSchema = z.object({
+  title: z.string().min(3).max(100).optional(),
+  description: z.string().min(10).optional(),
+  category_id: z.string().uuid().optional(),
+  date_occurred: z.string().optional(),
+  location_country: z.string().optional(),
+  location_state: z.string().nullable().optional(),
+  location_city: z.string().optional(),
+  location_landmark: z.string().nullable().optional(),
+  latitude: z.number().nullable().optional(),
+  longitude: z.number().nullable().optional(),
+  primary_image_url: z.string().url().nullable().optional(),
+  attributes: z.record(z.any()).optional(),
+  status: z.enum(['open', 'pending_claim', 'returned', 'closed']).optional(),
+});
+
+// PATCH /api/items/:id - Incremental update (re-runs matching ONLY when matching fields change)
+itemsRouter.patch(
+  '/:id',
+  requireAuth,
+  validateBody(updateItemSchema),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const userId = req.user!.id;
+
+      const { data: existing, error: existingErr } = await supabaseAdmin
+        .from('items')
+        .select('*')
+        .eq('id', id)
+        .single();
+
+      if (existingErr || !existing) {
+        return res.status(404).json({ error: 'Item not found' });
+      }
+
+      const { data: profile } = await supabaseAdmin
+        .from('profiles')
+        .select('role')
+        .eq('id', userId)
+        .single();
+
+      if (existing.user_id !== userId && profile?.role !== 'admin') {
+        return res.status(403).json({ error: 'Forbidden: Only the owner can edit this listing' });
+      }
+
+      const updates: Record<string, any> = { ...req.body };
+      if (updates.title) updates.title = redactSensitiveData(updates.title);
+      if (updates.description) updates.description = redactSensitiveData(updates.description);
+      if (updates.primary_image_url !== undefined) {
+        updates.image_phash = updates.primary_image_url
+          ? computePerceptualHash(updates.primary_image_url)
+          : null;
+      }
+
+      const relevantChanged =
+        (updates.title !== undefined && updates.title !== existing.title) ||
+        (updates.description !== undefined && updates.description !== existing.description) ||
+        (updates.category_id !== undefined && updates.category_id !== existing.category_id) ||
+        (updates.latitude !== undefined && updates.latitude !== existing.latitude) ||
+        (updates.longitude !== undefined && updates.longitude !== existing.longitude) ||
+        (updates.date_occurred !== undefined && updates.date_occurred !== existing.date_occurred) ||
+        (updates.primary_image_url !== undefined && updates.primary_image_url !== existing.primary_image_url);
+
+      let updatedItem: any = null;
+      let updateErr: any = null;
+
+      if (updates.title !== undefined || updates.description !== undefined) {
+        const nextTitle = updates.title ?? existing.title;
+        const nextDesc = updates.description ?? existing.description;
+        const tokens = extractNormalizedTokens(`${nextTitle} ${nextDesc}`);
+        const withTokens = await supabaseAdmin
+          .from('items')
+          .update({ ...updates, normalized_tokens: tokens })
+          .eq('id', id)
+          .select()
+          .single();
+        if (withTokens.error && /normalized_tokens|column/i.test(withTokens.error.message || '')) {
+          const withoutTokens = await supabaseAdmin
+            .from('items')
+            .update(updates)
+            .eq('id', id)
+            .select()
+            .single();
+          updatedItem = withoutTokens.data;
+          updateErr = withoutTokens.error;
+        } else {
+          updatedItem = withTokens.data;
+          updateErr = withTokens.error;
+        }
+      } else {
+        const r = await supabaseAdmin.from('items').update(updates).eq('id', id).select().single();
+        updatedItem = r.data;
+        updateErr = r.error;
+      }
+
+      if (updateErr) throw updateErr;
+
+      publicCache.invalidatePrefix('items:');
+      publicCache.invalidatePrefix('stats:');
+
+      if (relevantChanged && updatedItem?.status === 'open') {
+        enqueueMatchJob(id, 'item_updated');
+      }
+
+      res.json({ item: updatedItem, matchingEnqueued: relevantChanged });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Failed to update item' });
     }
   }
 );
@@ -475,6 +734,9 @@ itemsRouter.delete('/:id', requireAuth, async (req: AuthenticatedRequest, res: R
     }
 
     await supabaseAdmin.from('items').delete().eq('id', id);
+
+    publicCache.invalidatePrefix('items:');
+    publicCache.invalidatePrefix('stats:');
 
     res.json({ success: true, message: 'Item listing deleted successfully' });
   } catch (err: any) {

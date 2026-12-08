@@ -10,5 +10,10 @@
     "claim_decision": "The finder has updated the status of your claim.",
     "item_returned": "An item has been marked as safely returned.",
     "system": "System announcement"
+  },
+  "actions": {
+    "view_match": "View match",
+    "message_finder": "Message finder",
+    "start_claim": "Start claim"
   }
 }

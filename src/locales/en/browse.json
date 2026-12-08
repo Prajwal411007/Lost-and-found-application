@@ -39,5 +39,14 @@
     "distance": "{{distance}} away",
     "view_button": "View Details",
     "has_secret": "Protected Verification"
+  },
+  "views": {
+    "list": "List",
+    "map": "Map"
+  },
+  "map": {
+    "privacy_notice": "Item locations are approximated to ~1km radius for privacy protection.",
+    "items_mapped": "items mapped",
+    "search_this_area": "Search this area"
   }
 }

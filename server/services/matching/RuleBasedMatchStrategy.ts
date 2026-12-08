@@ -1,64 +1,42 @@
 import { MatchStrategy } from './MatchStrategy.js';
 import { MatchResult, MatchScoreDimension } from '../../types/index.js';
-import { computeTfIdfCosineSimilarity } from './textSimilarity.js';
+import { computeTfIdfFromTokens, extractNormalizedTokens } from './textSimilarity.js';
 import { evaluateImageHashSimilarity } from './imageHash.js';
 import { evaluateAttributeSimilarity } from './attributeMatching.js';
+import { MATCH_CONFIG } from './matchingConfig.js';
+
+const DEG_TO_RAD = Math.PI / 180;
 
 function haversineDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371; // Earth radius in km
-  const dLat = ((lat2 - lat1) * Math.PI) / 180;
-  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const R = 6371;
+  const dLat = (lat2 - lat1) * DEG_TO_RAD;
+  const dLon = (lon2 - lon1) * DEG_TO_RAD;
+  const sinDLat = Math.sin(dLat * 0.5);
+  const sinDLon = Math.sin(dLon * 0.5);
   const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos((lat1 * Math.PI) / 180) *
-      Math.cos((lat2 * Math.PI) / 180) *
-      Math.sin(dLon / 2) *
-      Math.sin(dLon / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return R * c;
+    sinDLat * sinDLat +
+    Math.cos(lat1 * DEG_TO_RAD) * Math.cos(lat2 * DEG_TO_RAD) * sinDLon * sinDLon;
+  return R * (2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
 }
 
 export class RuleBasedMatchStrategy implements MatchStrategy {
-  public readonly name = 'Smarter Hybrid TF-IDF & Visual Match Engine v2.0';
+  public readonly name = 'Smarter Hybrid TF-IDF & Visual Match Engine v2.1';
 
   public computeMatch(lostItem: any, foundItem: any): MatchResult {
     const breakdown: Record<string, MatchScoreDimension> = {};
 
-    // Determine if both items have perceptual image hashes
     const hasImageComparison = Boolean(lostItem.image_phash && foundItem.image_phash);
-
-    // Weights allocation
     const weights = hasImageComparison
-      ? { text: 25, category: 20, distance: 25, date: 10, attributes: 10, image: 10 }
-      : { text: 30, category: 25, distance: 25, date: 15, attributes: 5, image: 0 };
+      ? MATCH_CONFIG.WEIGHTS_WITH_IMAGE
+      : MATCH_CONFIG.WEIGHTS_NO_IMAGE;
 
-    // 1. Text Similarity (TF-IDF Cosine Similarity + Stemming & Synonyms)
-    const lostFullText = `${lostItem.title || ''} ${lostItem.description || ''}`.trim();
-    const foundFullText = `${foundItem.title || ''} ${foundItem.description || ''}`.trim();
-
-    const textResult = computeTfIdfCosineSimilarity(lostFullText, foundFullText);
-    const textPercent = Math.round(textResult.similarity * 100);
-
-    const keywordNote = textResult.matchedKeywords.length > 0
-      ? ` (matched: ${textResult.matchedKeywords.slice(0, 3).join(', ')})`
-      : '';
-
-    breakdown['text_similarity'] = {
-      name: 'Text & Concept Similarity',
-      weight: weights.text,
-      score: textResult.similarity,
-      explanation: `Text ${textPercent}%: TF-IDF cosine similarity with stemming and synonyms${keywordNote}`,
-    };
-
-    // 2. Category Match
+    // 1. Cheap factor: Category Match
     let categoryScore = 0;
     let categoryExplanation = 'Category 0%: Different item categories';
-
     if (lostItem.category_id && foundItem.category_id && lostItem.category_id === foundItem.category_id) {
       categoryScore = 1.0;
       categoryExplanation = 'Category 100%: Exact category taxonomy match';
     }
-
     breakdown['category'] = {
       name: 'Category Match',
       weight: weights.category,
@@ -66,17 +44,18 @@ export class RuleBasedMatchStrategy implements MatchStrategy {
       explanation: categoryExplanation,
     };
 
-    // 3. Geographic Distance Proximity
+    // 2. Cheap factor: Geographic Distance Proximity
     let geoScore = 0;
     let geoExplanation = 'Location 0%: No coordinates available';
+    let distanceKm: number | null = null;
 
     if (
-      lostItem.latitude &&
-      lostItem.longitude &&
-      foundItem.latitude &&
-      foundItem.longitude
+      lostItem.latitude != null &&
+      lostItem.longitude != null &&
+      foundItem.latitude != null &&
+      foundItem.longitude != null
     ) {
-      const distanceKm = haversineDistance(
+      distanceKm = haversineDistance(
         lostItem.latitude,
         lostItem.longitude,
         foundItem.latitude,
@@ -115,14 +94,16 @@ export class RuleBasedMatchStrategy implements MatchStrategy {
       explanation: geoExplanation,
     };
 
-    // 4. Date Proximity
+    // 3. Cheap factor: Date Proximity
     let dateScore = 0;
     let dateExplanation = 'Date: Not specified';
+    let absDiffDays: number | null = null;
 
     if (lostItem.date_occurred && foundItem.date_occurred) {
-      const lostDate = new Date(lostItem.date_occurred).getTime();
-      const foundDate = new Date(foundItem.date_occurred).getTime();
-      const diffDays = Math.round((foundDate - lostDate) / (1000 * 60 * 60 * 24));
+      const lostDate = Date.parse(lostItem.date_occurred);
+      const foundDate = Date.parse(foundItem.date_occurred);
+      const diffDays = Math.round((foundDate - lostDate) / 86400000);
+      absDiffDays = Math.abs(diffDays);
 
       if (diffDays >= 0 && diffDays <= 2) {
         dateScore = 1.0;
@@ -151,13 +132,12 @@ export class RuleBasedMatchStrategy implements MatchStrategy {
       explanation: dateExplanation,
     };
 
-    // 5. Item Attributes (Color & Brand Normalized Matching)
+    // 4. Cheap factor: Item Attributes
     const attrResult = evaluateAttributeSimilarity(
       lostItem.attributes || {},
       foundItem.attributes || {}
     );
     const attrPercent = Math.round(attrResult.score * 100);
-
     breakdown['attributes'] = {
       name: 'Item Attributes',
       weight: weights.attributes,
@@ -165,34 +145,88 @@ export class RuleBasedMatchStrategy implements MatchStrategy {
       explanation: `Attributes ${attrPercent}%: ${attrResult.explanation}`,
     };
 
-    // 6. Image Perceptual Hash Similarity
+    // 5. Image Perceptual Hash Similarity (cheap 64-bit XOR popcount)
+    let imageScore = 0;
     if (hasImageComparison) {
       const imageResult = evaluateImageHashSimilarity(
         lostItem.image_phash,
         foundItem.image_phash
       );
-      const imgPercent = Math.round(imageResult.score * 100);
-
+      imageScore = imageResult.score;
+      const imgPercent = Math.round(imageScore * 100);
       breakdown['image_similarity'] = {
         name: 'Visual Photo Similarity',
         weight: weights.image,
-        score: imageResult.score,
+        score: imageScore,
         explanation: `Image ${imgPercent}%: ${imageResult.explanation}`,
       };
     }
 
-    // Calculate Total Weighted Score (0 to 100)
-    let totalScore = 0;
-    for (const key of Object.keys(breakdown)) {
-      const dim = breakdown[key];
-      totalScore += dim.weight * dim.score;
+    // Calculate cheap non-text weighted subtotal before expensive text similarity
+    const cheapWeightedSubtotal =
+      weights.category * categoryScore +
+      weights.distance * geoScore +
+      weights.date * dateScore +
+      weights.attributes * attrResult.score +
+      weights.image * imageScore;
+
+    // Early-exit pruning: if even 100% text similarity cannot reach minimum band, skip text parsing
+    const maxReachableScore = cheapWeightedSubtotal + weights.text + MATCH_CONFIG.RECENCY_PROXIMITY_BOOST.bonusPoints;
+    let textSimilarityScore = 0;
+
+    if (maxReachableScore < MATCH_CONFIG.MIN_SCORE_THRESHOLD) {
+      breakdown['text_similarity'] = {
+        name: 'Text & Concept Similarity',
+        weight: weights.text,
+        score: 0,
+        explanation: 'Text 0%: Skipped (non-text factors below minimum match band)',
+      };
+    } else {
+      // Use precomputed normalized_tokens when available to avoid re-parsing text
+      const lostTokens: string[] =
+        Array.isArray(lostItem.normalized_tokens) && lostItem.normalized_tokens.length > 0
+          ? lostItem.normalized_tokens
+          : extractNormalizedTokens(`${lostItem.title || ''} ${lostItem.description || ''}`);
+
+      const foundTokens: string[] =
+        Array.isArray(foundItem.normalized_tokens) && foundItem.normalized_tokens.length > 0
+          ? foundItem.normalized_tokens
+          : extractNormalizedTokens(`${foundItem.title || ''} ${foundItem.description || ''}`);
+
+      const textResult = computeTfIdfFromTokens(lostTokens, foundTokens);
+      textSimilarityScore = textResult.similarity;
+      const textPercent = Math.round(textSimilarityScore * 100);
+      const keywordNote =
+        textResult.matchedKeywords.length > 0
+          ? ` (matched: ${textResult.matchedKeywords.slice(0, 3).join(', ')})`
+          : '';
+
+      breakdown['text_similarity'] = {
+        name: 'Text & Concept Similarity',
+        weight: weights.text,
+        score: textSimilarityScore,
+        explanation: `Text ${textPercent}%: TF-IDF cosine similarity with stemming and synonyms${keywordNote}`,
+      };
     }
 
-    totalScore = Math.round(totalScore * 10) / 10; // e.g. 84.5
+    let totalScore = cheapWeightedSubtotal + weights.text * textSimilarityScore;
+
+    // Part B3: Boost fresh, nearby pairs to raise return rate
+    if (
+      distanceKm !== null &&
+      distanceKm <= MATCH_CONFIG.RECENCY_PROXIMITY_BOOST.maxDistanceKm &&
+      absDiffDays !== null &&
+      absDiffDays <= 2 &&
+      totalScore >= MATCH_CONFIG.MIN_SCORE_THRESHOLD
+    ) {
+      totalScore += MATCH_CONFIG.RECENCY_PROXIMITY_BOOST.bonusPoints;
+    }
+
+    totalScore = Math.min(100, Math.round(totalScore * 10) / 10);
 
     let tier: 'High' | 'Medium' | 'Low' = 'Low';
-    if (totalScore >= 75) tier = 'High';
-    else if (totalScore >= 55) tier = 'Medium';
+    if (totalScore >= MATCH_CONFIG.HIGH_CONFIDENCE_THRESHOLD) tier = 'High';
+    else if (totalScore >= MATCH_CONFIG.MEDIUM_CONFIDENCE_THRESHOLD) tier = 'Medium';
 
     return {
       totalScore,

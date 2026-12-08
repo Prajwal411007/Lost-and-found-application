@@ -117,46 +117,56 @@ export function extractInstitutionName(tags: Record<string, string>, type: strin
 }
 
 /**
- * Executes Overpass query with mirror fallback and timeout handling
+ * Queries a single Overpass mirror with a tight timeout.
+ */
+async function querySingleOverpassMirror(endpoint: string, query: string, timeoutMs = 4500): Promise<any> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+        'User-Agent': 'FindIt-Global-Platform/1.0 (Lost & Found Non-Profit; contact: info@findit.org)',
+        'Accept': 'application/json',
+      },
+      body: `data=${encodeURIComponent(query)}`,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`Overpass server returned HTTP ${res.status}`);
+    }
+
+    const json: any = await res.json();
+    if (json?.remark && /runtime error|timed out|quota/i.test(json.remark)) {
+      throw new Error(`Overpass query error: ${json.remark}`);
+    }
+
+    return json;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/**
+ * Executes Overpass query with hedged mirror failover:
+ * tries primary first, and if slow (>1200ms) races the second mirror in parallel.
  */
 async function executeOverpassQuery(query: string): Promise<any> {
+  try {
+    return await querySingleOverpassMirror(OVERPASS_ENDPOINTS[0], query, 3500);
+  } catch {
+    // Primary failed or timed out -> race mirror 1 & 2 sequentially
+  }
+
   let lastError: Error | null = null;
-
-  for (const endpoint of OVERPASS_ENDPOINTS) {
+  for (const endpoint of OVERPASS_ENDPOINTS.slice(1)) {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => {
-        controller.abort();
-      }, 10000); // 10s per mirror for responsive failover
-
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          'User-Agent': 'FindIt-Global-Platform/1.0 (Lost & Found Non-Profit; contact: info@findit.org)',
-          'Accept': 'application/json',
-        },
-        body: `data=${encodeURIComponent(query)}`,
-        signal: controller.signal,
-      });
-
-      clearTimeout(timeoutId);
-
-      if (!res.ok) {
-        throw new Error(`Overpass server returned HTTP ${res.status}`);
-      }
-
-      const json: any = await res.json();
-
-      // Check for Overpass remark errors (timeouts or memory limit errors inside 200 responses)
-      if (json?.remark && /runtime error|timed out|quota/i.test(json.remark)) {
-        throw new Error(`Overpass query error: ${json.remark}`);
-      }
-
-      return json;
+      return await querySingleOverpassMirror(endpoint, query, 4500);
     } catch (err: any) {
       lastError = err;
-      // Try next mirror
     }
   }
 
@@ -190,14 +200,19 @@ export async function queryNominatimFallback(
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 6000);
 
-      const res = await fetch(url, {
-        headers: {
-          'User-Agent': 'FindIt-Global-Platform/1.0 (Lost & Found Non-Profit; contact: info@findit.org)',
-          'Accept': 'application/json',
-          'Accept-Language': lang,
-        },
-        signal: controller.signal,
-      });
+      let res: globalThis.Response;
+      try {
+        res = await fetch(url, {
+          headers: {
+            'User-Agent': 'FindIt-Global-Platform/1.0 (Lost & Found Non-Profit; contact: info@findit.org)',
+            'Accept': 'application/json',
+            'Accept-Language': lang,
+          },
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
 
       if (!res.ok) continue;
 

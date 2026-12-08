@@ -506,12 +506,8 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
           await supabase.from('item_images').insert(newImageRows);
         }
 
-        // Re-trigger matching engine
-        try {
-          await fetch(`/api/matches/compute/${id}`, { method: 'POST' });
-        } catch (matchErr) {
-          console.warn('Backend match trigger notice:', matchErr);
-        }
+        // Re-trigger matching asynchronously off request path
+        fetch(`/api/matches/compute/${id}?async=true`, { method: 'POST' }).catch(() => {});
 
         navigate(`/items/${id}`);
       } else {
@@ -563,14 +559,10 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
           }
         }
 
-        // Trigger backend matching engine via fetch (if backend running)
-        try {
-          await fetch(`/api/matches/compute/${createdItem.id}`, {
-            method: 'POST',
-          });
-        } catch (matchErr) {
-          console.warn('Backend match trigger notice:', matchErr);
-        }
+        // Trigger backend matching off the request path so report creation returns immediately
+        fetch(`/api/matches/compute/${createdItem.id}?async=true`, {
+          method: 'POST',
+        }).catch(() => {});
 
         navigate(`/items/${createdItem.id}`);
       }
