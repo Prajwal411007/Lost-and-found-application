@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
+import fs from 'fs';
+import path from 'path';
 import { app } from '../../server/app.js';
 
 describe('Security Boundaries & Privacy Invariants', () => {
@@ -67,5 +69,23 @@ describe('Security Boundaries & Privacy Invariants', () => {
   it('Admin audit logs endpoint rejects non-admin unauthorized requests', async () => {
     const res = await request(app).get('/api/admin/audit-logs');
     expect(res.status).toBe(401);
+  });
+
+  it('Migration 013 grants authenticated CRUD on items while keeping RLS enabled and never exposing service_role to frontend', () => {
+    const migrationPath = path.resolve(
+      process.cwd(),
+      'supabase/migrations/013_fix_table_grants_and_items_rls.sql'
+    );
+    const sql = fs.readFileSync(migrationPath, 'utf8');
+
+    expect(sql).toMatch(/ALTER TABLE public\.items ENABLE ROW LEVEL SECURITY/i);
+    expect(sql).not.toMatch(/DISABLE ROW LEVEL SECURITY/i);
+    expect(sql).toMatch(/GRANT SELECT ON TABLE public\.items TO anon/i);
+    expect(sql).toMatch(/GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public\.items TO authenticated/i);
+    expect(sql).toMatch(/WITH CHECK \(auth\.uid\(\) = user_id\)/i);
+    expect(sql).toMatch(/REVOKE ALL ON TABLE public\.item_private_details FROM anon/i);
+
+    const clientSupabase = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/supabase.ts'), 'utf8');
+    expect(clientSupabase).not.toMatch(/SERVICE_ROLE|service_role/i);
   });
 });
