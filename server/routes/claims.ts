@@ -39,7 +39,7 @@ const createClaimSchema = z.object({
         name: z.string(),
         url: z.string(),
         file_type: z.string(),
-        size: z.number().max(5 * 1024 * 1024),
+        size: z.coerce.number().max(5 * 1024 * 1024),
       })
     )
     .optional()
@@ -87,7 +87,8 @@ claimsRouter.post(
         .single();
 
       if (itemErr || !item) {
-        return res.status(404).json({ error: 'Item not found' });
+        console.warn(`[Claims 404] Item lookup failed for item=${item_id}:`, itemErr?.message || 'not found');
+        return res.status(404).json({ error: 'Item not found', code: 'ITEM_NOT_FOUND' });
       }
 
       if (item.user_id === claimantId) {
@@ -96,6 +97,30 @@ claimsRouter.post(
 
       if (item.status === 'returned') {
         return res.status(400).json({ error: 'This item has already been marked as returned to its owner.' });
+      }
+
+      // Ensure claimant profile row exists to avoid claims_claimant_id_fkey violations
+      const { data: claimantProfile, error: profErr } = await supabaseAdmin
+        .from('profiles')
+        .select('id, created_at, role')
+        .eq('id', claimantId)
+        .maybeSingle();
+
+      if (profErr) {
+        console.error(`[Claims] Profile lookup error for claimant=${claimantId.slice(0, 8)}:`, profErr.code, profErr.message);
+      } else if (!claimantProfile) {
+        console.warn(`[Claims] Backfilling missing profile row for claimant=${claimantId.slice(0, 8)}`);
+        await supabaseAdmin
+          .from('profiles')
+          .upsert(
+            {
+              id: claimantId,
+              email: req.user?.email || null,
+              full_name: req.user?.email?.split('@')[0] || 'Community Member',
+              role: 'user',
+            },
+            { onConflict: 'id', ignoreDuplicates: true }
+          );
       }
 
       // 2. Check for active temporary claim lock
@@ -263,7 +288,16 @@ claimsRouter.post(
         .select()
         .single();
 
-      if (insertErr) throw insertErr;
+      if (insertErr) {
+        console.error(
+          `[Claims 500] Insert failed for item=${item_id} claimant=${claimantId.slice(0, 8)}:`,
+          { code: insertErr.code, message: insertErr.message, hint: (insertErr as any).hint }
+        );
+        throw insertErr;
+      }
+      console.info(
+        `[Claims 201] Created claim=${newClaim.id} for item=${item_id} by claimant=${claimantId.slice(0, 8)}`
+      );
 
       // 9. Run background fraud checks asynchronously (never blocking user)
       const claimantAllText = Object.values(allAnswersMap).join(' ');
@@ -304,10 +338,15 @@ claimsRouter.post(
           missing: err.missingVariables || [],
         });
       }
-      console.error('Error submitting claim:', err);
+      console.error('[Claims Error] Failed to submit claim:', {
+        name: err?.name,
+        code: err?.code,
+        message: err?.message || String(err),
+        hint: err?.hint,
+      });
       res.status(500).json({
-        error: err.message || 'Failed to submit claim',
-        code: err.code || 'CLAIM_SUBMISSION_FAILED',
+        error: err?.message || 'Failed to submit claim',
+        code: err?.code || 'CLAIM_SUBMISSION_FAILED',
       });
     }
   }

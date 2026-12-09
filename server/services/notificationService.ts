@@ -1,4 +1,4 @@
-import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js';
+import { supabaseAdmin, getServerEnvStatus } from '../config/supabase.js';
 
 interface SendNotificationParams {
   userId: string;
@@ -15,7 +15,7 @@ export async function sendNotification({
   message,
   linkUrl,
 }: SendNotificationParams) {
-  if (!isServerSupabaseConfigured) return;
+  if (!getServerEnvStatus().configured) return;
 
   try {
     // 1. Fetch user preferences

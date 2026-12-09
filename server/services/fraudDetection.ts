@@ -1,4 +1,4 @@
-import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js';
+import { supabaseAdmin, getServerEnvStatus } from '../config/supabase.js';
 
 export interface FraudFlagRecord {
   id?: string;
@@ -24,7 +24,7 @@ export interface FraudFlagRecord {
  * Flags accounts in the admin queue for human review.
  */
 export async function checkUserFraudRules(userId: string): Promise<FraudFlagRecord[]> {
-  if (!isServerSupabaseConfigured || !userId) return [];
+  if (!getServerEnvStatus().configured || !userId) return [];
 
   const flagsToInsert: FraudFlagRecord[] = [];
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
@@ -111,7 +111,7 @@ export async function evaluateClaimFraudRules(params: {
   itemCategoryId?: string;
   descriptionOverlapPercent?: number;
 }): Promise<FraudFlagRecord[]> {
-  if (!isServerSupabaseConfigured || !params.claimantId) return [];
+  if (!getServerEnvStatus().configured || !params.claimantId) return [];
 
   const flags: FraudFlagRecord[] = [];
   const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
@@ -275,7 +275,7 @@ export async function findSimilarOpenItems(params: {
   longitude?: number | null;
   userId?: string | null;
 }): Promise<any[]> {
-  if (!isServerSupabaseConfigured || !params.title) return [];
+  if (!getServerEnvStatus().configured || !params.title) return [];
 
   try {
     const stopWords = new Set(['the', 'and', 'with', 'for', 'lost', 'found', 'near', 'black', 'blue', 'item']);
