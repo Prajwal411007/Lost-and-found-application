@@ -28,6 +28,7 @@ import { CategoryIcon } from '@/lib/categoryIcons';
 import { Item, Category } from '@/types';
 import { formatRelativeTime } from '@/lib/utils';
 import { getCategoryDisplayName, formatLocalizedDate, formatLocalizedNumber } from '@/lib/i18nHelpers';
+import { apiUrl, parseJsonSafely } from '@/lib/api';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { EmptyState } from '@/components/common/EmptyState';
 import { SkeletonCard } from '@/components/common/SkeletonCard';
@@ -73,9 +74,10 @@ export const Home: React.FC = () => {
 
       try {
         // Fetch live community activity
-        fetch('/api/community/live-activity')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
+        fetch(apiUrl('/api/community/live-activity'))
+          .then((r) => parseJsonSafely<any>(r))
+          .then((parsed) => {
+            const d = parsed.ok ? parsed.data : null;
             if (d) {
               setLiveActivity({
                 reportedToday: d.reportedToday || 0,
@@ -87,18 +89,18 @@ export const Home: React.FC = () => {
           .catch(() => {});
 
         // Fetch success stories
-        fetch('/api/community/stories')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            if (d?.stories) setStories(d.stories);
+        fetch(apiUrl('/api/community/stories'))
+          .then((r) => parseJsonSafely<any>(r))
+          .then((parsed) => {
+            if (parsed.ok && parsed.data?.stories) setStories(parsed.data.stories);
           })
           .catch(() => {});
 
         // Fetch leaderboard
-        fetch('/api/community/leaderboard')
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            if (d?.leaderboard) setLeaderboard(d.leaderboard);
+        fetch(apiUrl('/api/community/leaderboard'))
+          .then((r) => parseJsonSafely<any>(r))
+          .then((parsed) => {
+            if (parsed.ok && parsed.data?.leaderboard) setLeaderboard(parsed.data.leaderboard);
           })
           .catch(() => {});
 

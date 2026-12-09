@@ -26,6 +26,7 @@ import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ConfigurationRequired } from '@/components/common/ConfigurationRequired';
 import { hasSensitiveData } from '@/lib/redaction';
+import { apiUrl, parseJsonSafely } from '@/lib/api';
 
 export const MessagesPage: React.FC = () => {
   const { t } = useTranslation(['messages', 'common']);
@@ -60,15 +61,15 @@ export const MessagesPage: React.FC = () => {
     }
 
     try {
-      const response = await fetch('/api/messages/conversations', {
+      const response = await fetch(apiUrl('/api/messages/conversations'), {
         headers: {
           'Authorization': `Bearer ${(await supabase.auth.getSession()).data.session?.access_token}`,
         },
       });
 
-      if (response.ok) {
-        const data = await response.json();
-        setConversations(data.conversations || []);
+      const parsed = await parseJsonSafely<{ conversations?: Conversation[] }>(response);
+      if (parsed.ok && parsed.data) {
+        setConversations(parsed.data.conversations || []);
       }
     } catch (err) {
       console.error('Error fetching conversations:', err);
@@ -87,15 +88,15 @@ export const MessagesPage: React.FC = () => {
   const fetchMessages = async (convId: string) => {
     if (!isSupabaseConfigured || !supabase) return;
     try {
-      const response = await fetch(`/api/messages/${convId}`, {
+      const response = await fetch(apiUrl(`/api/messages/${convId}`), {
         headers: {
           'Authorization': `Bearer ${(await supabase.auth.getSession()).data.session?.access_token}`,
         },
       });
 
-      if (response.ok) {
-        const data = await response.json();
-        setMessages(data.messages || []);
+      const parsed = await parseJsonSafely<{ messages?: Message[] }>(response);
+      if (parsed.ok && parsed.data) {
+        setMessages(parsed.data.messages || []);
       }
     } catch (err) {
       console.error('Error fetching messages:', err);
@@ -129,7 +130,7 @@ export const MessagesPage: React.FC = () => {
     setNewMessageText('');
 
     try {
-      const response = await fetch('/api/messages', {
+      const response = await fetch(apiUrl('/api/messages'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -166,7 +167,7 @@ export const MessagesPage: React.FC = () => {
   const handleShareContact = async () => {
     if (!activeConvId || !supabase) return;
     try {
-      const response = await fetch(`/api/messages/${activeConvId}/share-contact`, {
+      const response = await fetch(apiUrl(`/api/messages/${activeConvId}/share-contact`), {
         method: 'POST',
         headers: {
           'Authorization': `Bearer ${(await supabase.auth.getSession()).data.session?.access_token}`,

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { LeafletMap, MapMarker } from '@/components/common/LeafletMap';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
+import { apiUrl, parseJsonSafely } from '@/lib/api';
 
 interface InsightsSummary {
   totalReported: number;
@@ -73,22 +74,25 @@ export const InsightsPage: React.FC = () => {
       setError(null);
       try {
         const [insightsRes, hotspotsRes] = await Promise.all([
-          fetch('/api/stats/insights'),
-          fetch('/api/stats/hotspots'),
+          fetch(apiUrl('/api/stats/insights')),
+          fetch(apiUrl('/api/stats/hotspots')),
         ]);
 
-        if (insightsRes.ok) {
-          const insightsData = await insightsRes.json();
-          setSummary(insightsData.summary);
-          setCategories(insightsData.categories || []);
-          setWeeklyTrends(insightsData.weeklyTrends || []);
+        const [insightsParsed, hotspotsParsed] = await Promise.all([
+          parseJsonSafely<any>(insightsRes),
+          parseJsonSafely<any>(hotspotsRes),
+        ]);
+
+        if (insightsParsed.ok && insightsParsed.data) {
+          setSummary(insightsParsed.data.summary);
+          setCategories(insightsParsed.data.categories || []);
+          setWeeklyTrends(insightsParsed.data.weeklyTrends || []);
         }
 
-        if (hotspotsRes.ok) {
-          const hotspotsData = await hotspotsRes.json();
-          setHotspots(hotspotsData.hotspots || []);
-          if (hotspotsData.hotspots && hotspotsData.hotspots.length > 0) {
-            setSelectedCluster(hotspotsData.hotspots[0]);
+        if (hotspotsParsed.ok && hotspotsParsed.data) {
+          setHotspots(hotspotsParsed.data.hotspots || []);
+          if (hotspotsParsed.data.hotspots && hotspotsParsed.data.hotspots.length > 0) {
+            setSelectedCluster(hotspotsParsed.data.hotspots[0]);
           }
         }
       } catch (err: any) {

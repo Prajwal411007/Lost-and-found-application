@@ -37,6 +37,7 @@ import { triggerCelebrationConfetti } from '@/lib/confetti';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ConfigurationRequired } from '@/components/common/ConfigurationRequired';
+import { apiFetchJson, apiUrl, parseJsonSafely } from '@/lib/api';
 
 export const DashboardPage: React.FC = () => {
   const { user, profile, isConfigured } = useAuth();
@@ -69,6 +70,7 @@ export const DashboardPage: React.FC = () => {
   const [generatingPosterId, setGeneratingPosterId] = useState<string | null>(null);
   const [findingMatchItemId, setFindingMatchItemId] = useState<string | null>(null);
   const [matchNotice, setMatchNotice] = useState<{ itemId: string; text: string } | null>(null);
+  const [matchesError, setMatchesError] = useState<string | null>(null);
   const { t } = useTranslation(['item', 'claims', 'dashboard', 'common', 'notifications']);
 
   const handleDownloadPoster = async (item: Item) => {
@@ -124,27 +126,23 @@ export const DashboardPage: React.FC = () => {
           setFoundItems(userItems.filter((i) => i.type === 'found') as Item[]);
         }
 
-        // 2. Fetch matches (prefer ranked /api/matches with recency+proximity boost, fallback to direct Supabase)
+        // 2. Fetch matches (prefer ranked /api/matches with safe JSON check, fallback to direct Supabase)
         const session = (await supabase.auth.getSession()).data.session;
         let loadedRankedMatches = false;
+        setMatchesError(null);
         if (session) {
-          try {
-            const mRes = await fetch('/api/matches', {
-              headers: { Authorization: `Bearer ${session.access_token}` },
-            });
-            if (mRes.ok) {
-              const mData = await mRes.json();
-              if (Array.isArray(mData.matches)) {
-                setMatches(mData.matches as Match[]);
-                loadedRankedMatches = true;
-              }
-            }
-          } catch {
-            // fallback below
+          const mRes = await apiFetchJson<{ matches?: Match[] }>('/api/matches', {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+          });
+          if (mRes.ok && Array.isArray(mRes.data?.matches)) {
+            setMatches(mRes.data.matches);
+            loadedRankedMatches = true;
+          } else if (mRes.error) {
+            setMatchesError(mRes.error);
           }
         }
         if (!loadedRankedMatches) {
-          const { data: userMatches } = await supabase
+          const { data: userMatches, error: directMatchErr } = await supabase
             .from('matches')
             .select(`
               *,
@@ -154,27 +152,24 @@ export const DashboardPage: React.FC = () => {
             .neq('status', 'dismissed')
             .order('score', { ascending: false });
 
-          if (userMatches) {
+          if (!directMatchErr && userMatches) {
             const filtered = userMatches.filter(
               (m: any) => m.lost_item?.user_id === user.id || m.found_item?.user_id === user.id
             );
             setMatches(filtered as Match[]);
+            // Clear transient /api error only if user actually has matches from direct RLS query
+            if (filtered.length > 0) setMatchesError(null);
           }
         }
 
         // 3. Fetch claims via secured backend API
         if (session) {
-          try {
-            const claimsRes = await fetch('/api/claims', {
-              headers: { Authorization: `Bearer ${session.access_token}` },
-            });
-            if (claimsRes.ok) {
-              const claimsData = await claimsRes.json();
-              setSubmittedClaims(claimsData.submittedClaims || []);
-              setReceivedClaims(claimsData.receivedClaims || []);
-            }
-          } catch (cErr) {
-            console.warn('Backend claims fetch notice:', cErr);
+          const claimsRes = await apiFetchJson<{ submittedClaims?: Claim[]; receivedClaims?: Claim[] }>('/api/claims', {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+          });
+          if (claimsRes.ok && claimsRes.data) {
+            setSubmittedClaims(claimsRes.data.submittedClaims || []);
+            setReceivedClaims(claimsRes.data.receivedClaims || []);
           }
         }
 
@@ -206,22 +201,17 @@ export const DashboardPage: React.FC = () => {
         if (prefs) setNotificationPrefs(prefs as NotificationPreferences);
 
         // 7. Fetch smart suggestions
-        try {
-          const session = (await supabase.auth.getSession()).data.session;
-          if (session?.access_token) {
-            const res = await fetch('/api/community/smart-suggestions', {
-              headers: { Authorization: `Bearer ${session.access_token}` },
+        if (session?.access_token) {
+          const sRes = await apiFetchJson<{ nearLostReports?: any[]; helpCandidates?: any[] }>(
+            '/api/community/smart-suggestions',
+            { headers: { Authorization: `Bearer ${session.access_token}` } }
+          );
+          if (sRes.ok && sRes.data) {
+            setSmartSuggestions({
+              nearLostReports: sRes.data.nearLostReports || [],
+              helpCandidates: sRes.data.helpCandidates || [],
             });
-            if (res.ok) {
-              const data = await res.json();
-              setSmartSuggestions({
-                nearLostReports: data.nearLostReports || [],
-                helpCandidates: data.helpCandidates || [],
-              });
-            }
           }
-        } catch (err) {
-          console.warn('Notice loading smart suggestions:', err);
         }
       } catch (err) {
         console.error('Error loading dashboard:', err);
@@ -288,26 +278,46 @@ export const DashboardPage: React.FC = () => {
   };
 
   const handleDismissMatch = async (matchId: string) => {
-    await supabase.from('matches').update({ status: 'dismissed' }).eq('id', matchId);
-    setMatches((prev) => prev.filter((m) => m.id !== matchId));
+    const session = (await supabase.auth.getSession()).data.session;
+    if (session?.access_token) {
+      const res = await apiFetchJson(`/api/matches/${matchId}/dismiss`, {
+        method: 'PATCH',
+        headers: { Authorization: `Bearer ${session.access_token}` },
+      });
+      if (res.ok) {
+        setMatches((prev) => prev.filter((m) => m.id !== matchId));
+        return;
+      }
+    }
+    const { error } = await supabase.from('matches').update({ status: 'dismissed' }).eq('id', matchId);
+    if (!error) {
+      setMatches((prev) => prev.filter((m) => m.id !== matchId));
+    }
   };
 
   const handleFindMatchesForItem = async (itemId: string) => {
     if (!isSupabaseConfigured || !supabase) return;
     setFindingMatchItemId(itemId);
     setMatchNotice(null);
+    setMatchesError(null);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/matches/compute/${itemId}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
-        },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Match scan failed');
-      const count = data.matchesFound ?? 0;
+      const computeRes = await apiFetchJson<{ matchesFound?: number }>(
+        `/api/matches/compute/${itemId}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+          },
+        }
+      );
+
+      if (!computeRes.ok) {
+        throw new Error(computeRes.error || 'Match scan failed');
+      }
+
+      const count = computeRes.data?.matchesFound ?? 0;
       setMatchNotice({
         itemId,
         text:
@@ -315,17 +325,18 @@ export const DashboardPage: React.FC = () => {
             ? t('dashboard:matches_found_toast', { count, defaultValue: '{{count}} match(es) found!' })
             : t('dashboard:no_matches_yet', 'No strong matches yet.'),
       });
-      if (session && count > 0) {
-        const mRes = await fetch('/api/matches', {
+      if (session) {
+        const mRes = await apiFetchJson<{ matches?: Match[] }>('/api/matches', {
           headers: { Authorization: `Bearer ${session.access_token}` },
         });
-        if (mRes.ok) {
-          const mData = await mRes.json();
-          if (Array.isArray(mData.matches)) setMatches(mData.matches as Match[]);
+        if (mRes.ok && Array.isArray(mRes.data?.matches)) {
+          setMatches(mRes.data.matches);
         }
       }
     } catch (err: any) {
-      setMatchNotice({ itemId, text: err.message || 'Scan failed' });
+      const msg = err?.message || 'Match scan failed';
+      setMatchesError(msg);
+      setMatchNotice({ itemId, text: msg });
     } finally {
       setFindingMatchItemId(null);
     }
@@ -337,12 +348,11 @@ export const DashboardPage: React.FC = () => {
     setPrivateDetailsForSelectedClaim([]);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/items/${claim.item_id}/private-details`, {
+      const res = await apiFetchJson<{ privateDetails?: any[] }>(`/api/items/${claim.item_id}/private-details`, {
         headers: { Authorization: `Bearer ${session?.access_token}` },
       });
-      if (res.ok) {
-        const data = await res.json();
-        setPrivateDetailsForSelectedClaim(data.privateDetails || []);
+      if (res.ok && res.data) {
+        setPrivateDetailsForSelectedClaim(res.data.privateDetails || []);
       }
     } catch (err) {
       console.warn('Notice loading private details:', err);
@@ -356,7 +366,7 @@ export const DashboardPage: React.FC = () => {
 
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const response = await fetch(`/api/claims/${selectedClaimForReview.id}/status`, {
+      const res = await apiFetchJson<any>(`/api/claims/${selectedClaimForReview.id}/status`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -368,22 +378,20 @@ export const DashboardPage: React.FC = () => {
         }),
       });
 
-      if (response.ok) {
+      if (res.ok) {
         // Reload claims to get fresh statuses (including other claims moved to on_hold)
-        const claimsRes = await fetch('/api/claims', {
+        const claimsRes = await apiFetchJson<{ receivedClaims?: Claim[]; submittedClaims?: Claim[] }>('/api/claims', {
           headers: { Authorization: `Bearer ${session?.access_token}` },
         });
-        if (claimsRes.ok) {
-          const cd = await claimsRes.json();
-          setReceivedClaims(cd.receivedClaims || []);
-          setSubmittedClaims(cd.submittedClaims || []);
+        if (claimsRes.ok && claimsRes.data) {
+          setReceivedClaims(claimsRes.data.receivedClaims || []);
+          setSubmittedClaims(claimsRes.data.submittedClaims || []);
         }
         setSelectedClaimForReview(null);
         setReviewAction(null);
         setFinderNotes('');
       } else {
-        const data = await response.json();
-        alert(data.error || 'Failed to update claim');
+        alert(res.error || 'Failed to update claim');
       }
     } catch (err) {
       console.error('Error updating claim:', err);
@@ -399,7 +407,7 @@ export const DashboardPage: React.FC = () => {
 
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/claims/${selectedClaimForReview.id}/report-suspicious`, {
+      const res = await apiFetchJson<any>(`/api/claims/${selectedClaimForReview.id}/report-suspicious`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -407,17 +415,15 @@ export const DashboardPage: React.FC = () => {
         },
         body: JSON.stringify({ reason: reason.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to report claim');
+      if (!res.ok) throw new Error(res.error || 'Failed to report claim');
       alert(t('claims:suspicious.success_toast', 'Claim reported as suspicious and flagged for moderation review.'));
       setSelectedClaimForReview(null);
       // Reload claims
-      const claimsRes = await fetch('/api/claims', {
+      const claimsRes = await apiFetchJson<{ receivedClaims?: Claim[] }>('/api/claims', {
         headers: { Authorization: `Bearer ${session?.access_token}` },
       });
-      if (claimsRes.ok) {
-        const cd = await claimsRes.json();
-        setReceivedClaims(cd.receivedClaims || []);
+      if (claimsRes.ok && claimsRes.data) {
+        setReceivedClaims(claimsRes.data.receivedClaims || []);
       }
     } catch (err: any) {
       alert(err.message || 'Failed to report claim');
@@ -427,25 +433,23 @@ export const DashboardPage: React.FC = () => {
   const handleDashboardHandoverConfirm = async (claimId: string) => {
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/claims/${claimId}/handover-confirm`, {
+      const res = await apiFetchJson<any>(`/api/claims/${claimId}/handover-confirm`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${session?.access_token}`,
         },
-        body: JSON.stringify({ location_type: 'public_place' }),
+        body: JSON.stringify({ handover_location_type: 'public_place' }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to confirm handover');
-      alert(data.message || 'Handover confirmed!');
+      if (!res.ok) throw new Error(res.error || 'Failed to confirm handover');
+      alert(res.data?.message || 'Handover confirmed!');
       // Reload claims
-      const claimsRes = await fetch('/api/claims', {
+      const claimsRes = await apiFetchJson<{ receivedClaims?: Claim[]; submittedClaims?: Claim[] }>('/api/claims', {
         headers: { Authorization: `Bearer ${session?.access_token}` },
       });
-      if (claimsRes.ok) {
-        const cd = await claimsRes.json();
-        setReceivedClaims(cd.receivedClaims || []);
-        setSubmittedClaims(cd.submittedClaims || []);
+      if (claimsRes.ok && claimsRes.data) {
+        setReceivedClaims(claimsRes.data.receivedClaims || []);
+        setSubmittedClaims(claimsRes.data.submittedClaims || []);
       }
     } catch (err: any) {
       alert(err.message || 'Failed to confirm handover');
@@ -1025,10 +1029,42 @@ export const DashboardPage: React.FC = () => {
           {/* TAB: POTENTIAL MATCHES */}
           {activeTab === 'matches' && (
             <div className="space-y-4">
+              {matchesError && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-800 dark:text-rose-200 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                    <span>{matchesError}</span>
+                  </div>
+                  {(lostItems[0] || foundItems[0]) && (
+                    <button
+                      onClick={() => handleFindMatchesForItem((lostItems[0] || foundItems[0]).id)}
+                      disabled={findingMatchItemId !== null}
+                      className="shrink-0 px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                    >
+                      {t('common:actions.retry', 'Retry')}
+                    </button>
+                  )}
+                </div>
+              )}
               {matches.length === 0 ? (
                 <EmptyState
                   title="No active match suggestions"
                   description="When items matching your reports are posted, our rule-based scoring engine will notify you here."
+                  action={
+                    (lostItems.find((i) => i.status === 'open') || foundItems.find((i) => i.status === 'open'))
+                      ? {
+                          label: findingMatchItemId
+                            ? t('item:actions.finding_matches', 'Scanning for matches...')
+                            : t('dashboard:find_matches_now', 'Find matches now'),
+                          onClick: () => {
+                            const target =
+                              lostItems.find((i) => i.status === 'open') ||
+                              foundItems.find((i) => i.status === 'open');
+                            if (target) handleFindMatchesForItem(target.id);
+                          },
+                        }
+                      : undefined
+                  }
                 />
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-5">

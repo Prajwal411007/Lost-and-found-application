@@ -81,10 +81,24 @@ export class RuleBasedMatchStrategy implements MatchStrategy {
     } else if (
       lostItem.location_city &&
       foundItem.location_city &&
-      lostItem.location_city.toLowerCase() === foundItem.location_city.toLowerCase()
+      lostItem.location_city.trim().toLowerCase() === foundItem.location_city.trim().toLowerCase()
     ) {
-      geoScore = 0.60;
-      geoExplanation = `Location 60%: Both reported in ${lostItem.location_city} (city match)`;
+      const lmLost = (lostItem.location_landmark || '').trim().toLowerCase();
+      const lmFound = (foundItem.location_landmark || '').trim().toLowerCase();
+      const hasLandmarkMatch = Boolean(
+        lmLost && lmFound && (lmLost.includes(lmFound) || lmFound.includes(lmLost))
+      );
+      geoScore = hasLandmarkMatch ? 0.80 : 0.65;
+      geoExplanation = hasLandmarkMatch
+        ? `Location 80%: Same city (${lostItem.location_city.trim()}) and nearby landmark`
+        : `Location 65%: Both reported in ${lostItem.location_city.trim()} (city match)`;
+    } else if (
+      lostItem.location_country &&
+      foundItem.location_country &&
+      lostItem.location_country.trim().toLowerCase() === foundItem.location_country.trim().toLowerCase()
+    ) {
+      geoScore = 0.20;
+      geoExplanation = `Location 20%: Same country (${lostItem.location_country.trim()})`;
     }
 
     breakdown['distance'] = {

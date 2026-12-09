@@ -33,6 +33,7 @@ import { LeafletMap, MapMarker } from '@/components/common/LeafletMap';
 import { reverseGeocode, searchPlaces } from '@/services/geocoding';
 import { ConfigurationRequired } from '@/components/common/ConfigurationRequired';
 import { CategorySelect } from '@/components/common/CategorySelect';
+import { apiUrl, parseJsonSafely } from '@/lib/api';
 import { hasSensitiveData, redactSensitiveData } from '@/lib/redaction';
 
 const createReportSchema = (t: any) =>
@@ -138,9 +139,9 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
   };
 
   useEffect(() => {
-    fetch('/api/organizations')
-      .then((res) => (res.ok ? res.json() : { organizations: [] }))
-      .then((data) => setVerifiedDesks(data.organizations || []))
+    fetch(apiUrl('/api/organizations'))
+      .then((res) => parseJsonSafely<{ organizations?: any[] }>(res))
+      .then((r) => setVerifiedDesks(r.data?.organizations || []))
       .catch(() => setVerifiedDesks([]));
   }, []);
 
@@ -363,16 +364,14 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
       reader.onload = async () => {
         const base64 = reader.result as string;
         try {
-          const res = await fetch('/api/vision/suggest', {
+          const res = await fetch(apiUrl('/api/vision/suggest'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ imageBase64: base64 }),
           });
-          if (res.ok) {
-            const data = await res.json();
-            if (data.enabled && data.suggestions) {
-              setVisionSuggestions(data.suggestions);
-            }
+          const parsed = await parseJsonSafely<{ enabled?: boolean; suggestions?: any }>(res);
+          if (parsed.ok && parsed.data?.enabled && parsed.data?.suggestions) {
+            setVisionSuggestions(parsed.data.suggestions);
           }
         } catch {
           // Gracefully skip
@@ -506,8 +505,8 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
           await supabase.from('item_images').insert(newImageRows);
         }
 
-        // Re-trigger matching asynchronously off request path
-        fetch(`/api/matches/compute/${id}?async=true`, { method: 'POST' }).catch(() => {});
+        // Re-trigger matching cleanly (keepalive survives navigation; completes on serverless too)
+        fetch(apiUrl(`/api/matches/compute/${id}`), { method: 'POST', keepalive: true }).catch(() => {});
 
         navigate(`/items/${id}`);
       } else {
@@ -559,9 +558,10 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
           }
         }
 
-        // Trigger backend matching off the request path so report creation returns immediately
-        fetch(`/api/matches/compute/${createdItem.id}?async=true`, {
+        // Trigger matching with keepalive so candidate matches & notifications persist immediately
+        fetch(apiUrl(`/api/matches/compute/${createdItem.id}`), {
           method: 'POST',
+          keepalive: true,
         }).catch(() => {});
 
         navigate(`/items/${createdItem.id}`);
@@ -578,7 +578,7 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
   const onSubmit = async (data: ReportFormData) => {
     if (!isEditMode && data.title && data.title.length >= 3) {
       try {
-        const res = await fetch('/api/items/check-duplicates', {
+        const res = await fetch(apiUrl('/api/items/check-duplicates'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

@@ -27,6 +27,7 @@ import { formatDate, formatRelativeTime } from '@/lib/utils';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { EmptyState } from '@/components/common/EmptyState';
 import { ConfigurationRequired } from '@/components/common/ConfigurationRequired';
+import { apiUrl, parseJsonSafely } from '@/lib/api';
 
 export const AdminPage: React.FC = () => {
   const { user, profile, isAdmin, isConfigured } = useAuth();
@@ -63,24 +64,24 @@ export const AdminPage: React.FC = () => {
       };
 
       // 1. Overview stats from backend API
-      const statsRes = await fetch('/api/admin/overview', { headers });
-      if (statsRes.ok) {
-        const statsData = await statsRes.json();
-        setStats(statsData);
+      const statsRes = await fetch(apiUrl('/api/admin/overview'), { headers });
+      const statsParsed = await parseJsonSafely<any>(statsRes);
+      if (statsParsed.ok && statsParsed.data) {
+        setStats(statsParsed.data);
       }
 
       // 2. Abuse Reports / Moderation Queue
-      const reportsRes = await fetch('/api/admin/reports', { headers });
-      if (reportsRes.ok) {
-        const repData = await reportsRes.json();
-        setReports(repData.reports || []);
+      const reportsRes = await fetch(apiUrl('/api/admin/reports'), { headers });
+      const repParsed = await parseJsonSafely<any>(reportsRes);
+      if (repParsed.ok && repParsed.data) {
+        setReports(repParsed.data.reports || []);
       }
 
       // 2b. Rule-based Fraud Flags
-      const flagsRes = await fetch('/api/admin/fraud-flags', { headers });
-      if (flagsRes.ok) {
-        const flagsData = await flagsRes.json();
-        setFraudFlags(flagsData.flags || []);
+      const flagsRes = await fetch(apiUrl('/api/admin/fraud-flags'), { headers });
+      const flagsParsed = await parseJsonSafely<any>(flagsRes);
+      if (flagsParsed.ok && flagsParsed.data) {
+        setFraudFlags(flagsParsed.data.flags || []);
       }
 
       // 3. User profiles list
@@ -95,10 +96,10 @@ export const AdminPage: React.FC = () => {
       }
 
       // 4. Immutable Audit Logs
-      const auditRes = await fetch('/api/admin/audit-logs', { headers });
-      if (auditRes.ok) {
-        const auditData = await auditRes.json();
-        setAuditLogs(auditData.logs || []);
+      const auditRes = await fetch(apiUrl('/api/admin/audit-logs'), { headers });
+      const auditParsed = await parseJsonSafely<any>(auditRes);
+      if (auditParsed.ok && auditParsed.data) {
+        setAuditLogs(auditParsed.data.logs || []);
       }
     } catch (err) {
       console.error('Error loading admin console:', err);
@@ -119,7 +120,7 @@ export const AdminPage: React.FC = () => {
     setActionInProgress(payload.action);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch('/api/admin/actions', {
+      const res = await fetch(apiUrl('/api/admin/actions'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -127,9 +128,9 @@ export const AdminPage: React.FC = () => {
         },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Action failed');
-      alert(data.message || 'Action executed and logged to audit trail.');
+      const parsed = await parseJsonSafely<any>(res);
+      if (!parsed.ok) throw new Error(parsed.error || 'Action failed');
+      alert(parsed.data?.message || 'Action executed and logged to audit trail.');
       await loadAdminData();
     } catch (err: any) {
       alert(err.message || 'Failed to execute action');
@@ -150,7 +151,7 @@ export const AdminPage: React.FC = () => {
     setActionInProgress(reportId);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/admin/reports/${reportId}`, {
+      const res = await fetch(apiUrl(`/api/admin/reports/${reportId}`), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -178,7 +179,7 @@ export const AdminPage: React.FC = () => {
     setActionInProgress(userId);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/admin/users/${userId}/ban`, {
+      const res = await fetch(apiUrl(`/api/admin/users/${userId}/ban`), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -202,7 +203,7 @@ export const AdminPage: React.FC = () => {
   const handleUpdateFraudFlag = async (flagId: string, status: 'reviewed' | 'dismissed') => {
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/admin/fraud-flags/${flagId}`, {
+      const res = await fetch(apiUrl(`/api/admin/fraud-flags/${flagId}`), {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -223,7 +224,7 @@ export const AdminPage: React.FC = () => {
 
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/admin/items/${itemId}`, {
+      const res = await fetch(apiUrl(`/api/admin/items/${itemId}`), {
         method: 'DELETE',
         headers: {
           'Authorization': `Bearer ${session?.access_token}`,

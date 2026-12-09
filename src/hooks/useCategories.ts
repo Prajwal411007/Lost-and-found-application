@@ -2,10 +2,11 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { Category } from '@/types';
+import { apiUrl } from '@/lib/api';
 
 async function fetchCategories(): Promise<Category[]> {
   try {
-    const res = await fetch('/api/items/categories');
+    const res = await fetch(apiUrl('/api/items/categories'));
     if (res.ok) {
       const json = await res.json();
       if (Array.isArray(json.categories) && json.categories.length > 0) {

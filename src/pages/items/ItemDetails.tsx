@@ -45,6 +45,7 @@ import { CategoryIcon } from '@/lib/categoryIcons';
 import { ShareButton } from '@/components/common/ShareButton';
 import { ReturnTimeline } from '@/components/items/ReturnTimeline';
 import { triggerCelebrationConfetti } from '@/lib/confetti';
+import { apiFetchJson, apiUrl, parseJsonSafely } from '@/lib/api';
 
 export const ItemDetailsPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -298,9 +299,10 @@ export const ItemDetailsPage: React.FC = () => {
     if (!approvedClaim || !item) return;
     setHandoverLocationType(item.held_at_desk ? 'drop_off_desk' : 'public_place');
     let cancelled = false;
-    fetch('/api/organizations')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
+    fetch(apiUrl('/api/organizations'))
+      .then((res) => parseJsonSafely<{ organizations?: any[] }>(res))
+      .then((r) => {
+        const data = r.data;
         if (cancelled || !data?.organizations?.length) return;
         const orgs = data.organizations as Array<{
           name: string;
@@ -354,16 +356,18 @@ export const ItemDetailsPage: React.FC = () => {
     setManualMatchNotice(null);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/matches/compute/${item.id}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
-        },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Match check failed');
-      const count = data.matchesFound ?? 0;
+      const result = await apiFetchJson<{ matchesFound?: number }>(
+        `/api/matches/compute/${item.id}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+          },
+        }
+      );
+      if (!result.ok) throw new Error(result.error || 'Match check failed');
+      const count = result.data?.matchesFound ?? 0;
       setManualMatchNotice(
         count > 0
           ? t('item:actions.matches_found_notice', {
@@ -450,11 +454,12 @@ export const ItemDetailsPage: React.FC = () => {
   const loadItemClaims = async (itemId: string) => {
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/claims?item_id=${itemId}`, {
+      const res = await fetch(apiUrl(`/api/claims?item_id=${itemId}`), {
         headers: { Authorization: `Bearer ${session?.access_token}` },
       });
-      if (res.ok) {
-        const data = await res.json();
+      const parsedClaims = await parseJsonSafely<{ submittedClaims?: any[]; receivedClaims?: any[] }>(res);
+      if (parsedClaims.ok && parsedClaims.data) {
+        const data = parsedClaims.data;
         const myClaim = (data.submittedClaims || []).find((c: any) => c.item_id === itemId);
         if (myClaim) setUserClaim(myClaim);
 
@@ -533,7 +538,7 @@ export const ItemDetailsPage: React.FC = () => {
     setIsConfirmingHandover(true);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/claims/${approvedClaim.id}/handover-confirm`, {
+      const res = await fetch(apiUrl(`/api/claims/${approvedClaim.id}/handover-confirm`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -544,8 +549,9 @@ export const ItemDetailsPage: React.FC = () => {
           handover_notes: handoverNotes.trim() || undefined,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to confirm handover');
+      const parsed = await parseJsonSafely<any>(res);
+      if (!parsed.ok || !parsed.data) throw new Error(parsed.error || 'Failed to confirm handover');
+      const data = parsed.data;
       setApprovedClaim(data.claim);
       if (data.itemStatus === 'returned' && item) {
         triggerCelebrationConfetti();
@@ -565,7 +571,7 @@ export const ItemDetailsPage: React.FC = () => {
     setIsSubmittingDispute(true);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch(`/api/claims/${approvedClaim.id}/dispute`, {
+      const res = await fetch(apiUrl(`/api/claims/${approvedClaim.id}/dispute`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -573,8 +579,8 @@ export const ItemDetailsPage: React.FC = () => {
         },
         body: JSON.stringify({ reason: disputeReason.trim() }),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to submit dispute');
+      const parsed = await parseJsonSafely<any>(res);
+      if (!parsed.ok) throw new Error(parsed.error || 'Failed to submit dispute');
       setApprovedClaim({ ...approvedClaim, is_disputed: true, status: 'disputed' });
       setIsDisputeModalOpen(false);
       setDisputeReason('');
@@ -594,7 +600,7 @@ export const ItemDetailsPage: React.FC = () => {
     setClaimError(null);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch('/api/claims', {
+      const res = await fetch(apiUrl('/api/claims'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -610,10 +616,11 @@ export const ItemDetailsPage: React.FC = () => {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to submit claim.');
+      const parsed = await parseJsonSafely<any>(res);
+      if (!parsed.ok || !parsed.data) {
+        throw new Error(parsed.error || 'Failed to submit claim.');
       }
+      const data = parsed.data;
 
       setUserClaim(data.claim);
       setClaimSubmitted(true);
@@ -674,7 +681,7 @@ export const ItemDetailsPage: React.FC = () => {
     setReviewError(null);
     try {
       const session = (await supabase.auth.getSession()).data.session;
-      const res = await fetch('/api/reviews', {
+      const res = await fetch(apiUrl('/api/reviews'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -688,9 +695,9 @@ export const ItemDetailsPage: React.FC = () => {
         }),
       });
 
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to submit review');
+      const parsed = await parseJsonSafely<any>(res);
+      if (!parsed.ok) {
+        throw new Error(parsed.error || 'Failed to submit review');
       }
 
       setReviewSubmitted(true);

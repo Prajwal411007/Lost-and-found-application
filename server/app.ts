@@ -26,6 +26,9 @@ dotenv.config();
 
 export const app = express();
 
+// Trust reverse proxies (Vercel / Render) for accurate client IP & rate limiting
+app.set('trust proxy', 1);
+
 // Security Headers
 app.use(
   helmet({
@@ -103,6 +106,14 @@ app.use('/api/community', communityRouter);
 // Open Graph & Social Share Preview Cards
 app.get('/items/:id', handleItemRouteCrawler);
 app.use(metaRouter);
+
+// JSON 404 handler for unknown /api/* routes (prevents HTML responses)
+app.use('/api', (_req, res) => {
+  res.status(404).json({
+    error: 'API endpoint not found',
+    timestamp: new Date().toISOString(),
+  });
+});
 
 // Centralized Error Handling
 app.use(errorHandler);

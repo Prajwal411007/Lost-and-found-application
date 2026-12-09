@@ -54,16 +54,17 @@ class MatchingService {
       .toISOString()
       .split('T')[0];
 
-    const buildBaseQuery = () => {
+    const buildBaseQuery = (useBbox: boolean) => {
       let q = supabaseAdmin
         .from('items')
         .select(CANDIDATE_COLUMNS)
         .eq('type', oppositeType)
         .eq('status', 'open')
+        .eq('is_hidden', false)
         .neq('user_id', targetItem.user_id)
         .gte('date_occurred', minDate);
 
-      if (targetItem.latitude != null && targetItem.longitude != null) {
+      if (useBbox && targetItem.latitude != null && targetItem.longitude != null) {
         const latDelta = MATCH_CONFIG.BOUNDING_BOX_RADIUS_KM / 111.0;
         const lngDelta =
           MATCH_CONFIG.BOUNDING_BOX_RADIUS_KM /
@@ -74,7 +75,7 @@ class MatchingService {
           .gte('longitude', targetItem.longitude - lngDelta)
           .lte('longitude', targetItem.longitude + lngDelta);
       } else if (targetItem.location_city) {
-        q = q.ilike('location_city', targetItem.location_city);
+        q = q.ilike('location_city', targetItem.location_city.trim());
       }
 
       return q;
@@ -82,22 +83,38 @@ class MatchingService {
 
     // Prioritize same category first (up to CANDIDATE_LIMIT)
     let candidates: any[] = [];
+    const seenIds = new Set<string>();
+    const appendUnique = (rows: any[] | null | undefined) => {
+      for (const row of rows || []) {
+        if (!seenIds.has(row.id) && candidates.length < MATCH_CONFIG.CANDIDATE_LIMIT) {
+          seenIds.add(row.id);
+          candidates.push(row);
+        }
+      }
+    };
+
     if (targetItem.category_id) {
-      const { data: sameCat } = await buildBaseQuery()
+      const { data: sameCat } = await buildBaseQuery(true)
         .eq('category_id', targetItem.category_id)
         .order('date_occurred', { ascending: false })
         .limit(MATCH_CONFIG.CANDIDATE_LIMIT);
 
-      if (sameCat && sameCat.length > 0) {
-        candidates = sameCat;
-      }
+      appendUnique(sameCat);
     }
 
-    // Top up with remaining bounding-box candidates if fewer than 15 same-category hits
+    // Also check same-city reports that may lack map coordinates if bounding box had few hits
+    if (candidates.length < 15 && targetItem.latitude != null && targetItem.location_city) {
+      const { data: cityNoPin } = await buildBaseQuery(false)
+        .is('latitude', null)
+        .order('date_occurred', { ascending: false })
+        .limit(15);
+      appendUnique(cityNoPin);
+    }
+
+    // Top up with remaining bounding-box / city candidates across categories if fewer than 15 hits
     if (candidates.length < 15) {
       const remaining = MATCH_CONFIG.CANDIDATE_LIMIT - candidates.length;
-      const seenIds = new Set(candidates.map((c) => c.id));
-      let fallbackQ = buildBaseQuery()
+      let fallbackQ = buildBaseQuery(true)
         .order('date_occurred', { ascending: false })
         .limit(remaining);
 
@@ -106,13 +123,7 @@ class MatchingService {
       }
 
       const { data: nearbyOther } = await fallbackQ;
-      if (nearbyOther) {
-        for (const row of nearbyOther) {
-          if (!seenIds.has(row.id)) {
-            candidates.push(row);
-          }
-        }
-      }
+      appendUnique(nearbyOther);
     }
 
     return candidates.slice(0, MATCH_CONFIG.CANDIDATE_LIMIT);
@@ -167,6 +178,15 @@ class MatchingService {
       }
 
       if (scoredMatches.length === 0) {
+        try {
+          await supabaseAdmin
+            .from('match_jobs')
+            .update({ status: 'completed', last_error: null, updated_at: new Date().toISOString() })
+            .eq('item_id', itemId)
+            .in('status', ['pending', 'processing']);
+        } catch {
+          // ignore if match_jobs isn't present
+        }
         return { matchesFound: 0, candidatesEvaluated: candidates.length };
       }
 
@@ -242,6 +262,16 @@ class MatchingService {
       // Optional email dispatch strictly async when provider is configured
       if (process.env.RESEND_API_KEY) {
         this.dispatchOptionalMatchEmails(topToNotify, prefMap).catch(() => {});
+      }
+
+      try {
+        await supabaseAdmin
+          .from('match_jobs')
+          .update({ status: 'completed', last_error: null, updated_at: new Date().toISOString() })
+          .eq('item_id', itemId)
+          .in('status', ['pending', 'processing']);
+      } catch {
+        // ignore if match_jobs isn't present
       }
 
       return {

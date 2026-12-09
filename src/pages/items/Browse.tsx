@@ -28,6 +28,7 @@ import { Item, Category } from '@/types';
 import { formatRelativeTime, haversineDistance } from '@/lib/utils';
 import { getCategoryDisplayName, formatLocalizedDistance, formatLocalizedNumber } from '@/lib/i18nHelpers';
 import { useGeolocation } from '@/contexts/LocationContext';
+import { apiUrl, parseJsonSafely } from '@/lib/api';
 import { useCategories } from '@/hooks/useCategories';
 import { CategoryIcon } from '@/lib/categoryIcons';
 import { LoadingSpinner } from '@/components/common/LoadingSpinner';
@@ -331,12 +332,12 @@ export const BrowsePage: React.FC = () => {
           if (matchedCat) params.set('category', matchedCat.id);
         }
 
-        const res = await fetch(`/api/items/map-markers?${params.toString()}`, {
+        const res = await fetch(apiUrl(`/api/items/map-markers?${params.toString()}`), {
           signal: controller.signal,
         });
-        if (res.ok) {
-          const json = await res.json();
-          setViewportItems(json.markers || []);
+        const parsed = await parseJsonSafely<{ markers?: any[] }>(res);
+        if (parsed.ok && parsed.data) {
+          setViewportItems(parsed.data.markers || []);
         }
       } catch (err: any) {
         if (err?.name !== 'AbortError') {

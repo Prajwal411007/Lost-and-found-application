@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/contexts/AuthContext';
 import { User, Phone, Mail, Shield, CheckCircle2, AlertCircle, Loader2, Globe, Star, ShieldCheck, Bell, Moon, Award } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
+import { apiUrl, parseJsonSafely } from '@/lib/api';
 
 const profileSchema = z.object({
   fullName: z.string().min(2, 'Name must be at least 2 characters'),
@@ -54,7 +55,7 @@ export const ProfilePage: React.FC = () => {
     try {
       const { supabase } = await import('@/lib/supabase');
       const session = (await supabase?.auth.getSession())?.data.session;
-      const res = await fetch('/api/community/digest-preferences', {
+      const res = await fetch(apiUrl('/api/community/digest-preferences'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -86,10 +87,10 @@ export const ProfilePage: React.FC = () => {
     const fetchReviews = async () => {
       setIsLoadingReviews(true);
       try {
-        const res = await fetch(`/api/reviews/user/${user.id}`);
-        if (res.ok) {
-          const data = await res.json();
-          setReviewsData(data);
+        const res = await fetch(apiUrl(`/api/reviews/user/${user.id}`));
+        const parsed = await parseJsonSafely<any>(res);
+        if (parsed.ok && parsed.data) {
+          setReviewsData(parsed.data);
         }
       } catch (err) {
         console.error('Failed to load user reviews:', err);

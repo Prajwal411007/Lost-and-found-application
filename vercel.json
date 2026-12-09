@@ -1,6 +1,14 @@
 {
   "rewrites": [
     {
+      "source": "/api/nearby-institutions",
+      "destination": "/api/nearby-institutions"
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
