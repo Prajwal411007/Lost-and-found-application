@@ -74,10 +74,14 @@ export async function parseJsonSafely<T = any>(res: Response): Promise<SafeJsonR
 
     const parsed = JSON.parse(rawText) as T;
     if (!res.ok) {
-      const serverMsg =
+      let serverMsg =
         parsed && typeof parsed === 'object' && 'error' in (parsed as any)
           ? String((parsed as any).error)
           : `Request failed (HTTP ${res.status})`;
+      const details = (parsed as any)?.details;
+      if (Array.isArray(details) && details.length > 0 && details[0]?.message) {
+        serverMsg = `${serverMsg}: ${details.map((d: any) => (d.field ? `${d.field} — ${d.message}` : d.message)).join('; ')}`;
+      }
       return { ok: false, status: res.status, data: parsed, error: serverMsg };
     }
 

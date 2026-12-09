@@ -596,21 +596,34 @@ export const ItemDetailsPage: React.FC = () => {
     e.preventDefault();
     if (!user || !item) return;
 
+    if (claimProof.trim().length < 5) {
+      setClaimError(
+        t('claims:review.min_proof_error', 'Please enter at least 5 characters describing your proof of ownership.')
+      );
+      return;
+    }
+
     setIsSubmittingClaim(true);
     setClaimError(null);
     try {
       const session = (await supabase.auth.getSession()).data.session;
+      if (!session?.access_token) {
+        setClaimError('Your login session has expired. Please sign in again.');
+        setIsSubmittingClaim(false);
+        return;
+      }
+
       const res = await fetch(apiUrl('/api/claims'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${session?.access_token}`,
+          Authorization: `Bearer ${session.access_token}`,
         },
         body: JSON.stringify({
           item_id: item.id,
           verification_answers: {
             answers: claimAnswers,
-            proof_description: claimProof,
+            proof_description: claimProof.trim(),
           },
           proof_files: proofFiles,
         }),
@@ -618,24 +631,13 @@ export const ItemDetailsPage: React.FC = () => {
 
       const parsed = await parseJsonSafely<any>(res);
       if (!parsed.ok || !parsed.data) {
-        const isServiceUnavailable =
-          parsed.status === 503 ||
-          parsed.status === 502 ||
-          parsed.status === 504 ||
-          parsed.status === 0 ||
-          parsed.data?.code === 'SERVICE_UNAVAILABLE' ||
-          /SUPABASE_|Database service unavailable|not configured on server/i.test(parsed.error || '');
-
-        throw new Error(
-          isServiceUnavailable
-            ? t('errors:SERVICE_TEMPORARILY_UNAVAILABLE', 'The service is temporarily unavailable. Please try again.')
-            : parsed.error || 'Failed to submit claim.'
-        );
+        throw new Error(parsed.error || `Failed to submit claim (HTTP ${parsed.status || 'network'}).`);
       }
       const data = parsed.data;
 
       setUserClaim(data.claim);
       setClaimSubmitted(true);
+      await loadItemClaims(item.id);
       setTimeout(() => {
         setIsClaimModalOpen(false);
         setClaimSubmitted(false);

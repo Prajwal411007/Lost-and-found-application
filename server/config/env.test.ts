@@ -106,7 +106,7 @@ describe('Server Supabase Environment Configuration & Lazy Admin Client', () => 
     expect(JSON.stringify(res.body)).not.toMatch(/eyJ|supabase\.co/);
   });
 
-  it('POST /api/claims returns friendly 503 error without leaking server env variable names when unconfigured', async () => {
+  it('POST /api/claims returns meaningful 503 JSON error naming missing variable without secret values when unconfigured', async () => {
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     const res = await request(app)
@@ -121,7 +121,9 @@ describe('Server Supabase Environment Configuration & Lazy Admin Client', () => 
       });
 
     expect(res.status).toBe(503);
-    expect(res.body.error).toBe('The service is temporarily unavailable. Please try again.');
-    expect(res.body.error).not.toMatch(/SUPABASE_/i);
+    expect(res.body.code).toBe('SERVER_CONFIG_MISSING');
+    expect(res.body.missing).toContain('SUPABASE_SERVICE_ROLE_KEY');
+    expect(res.body.error).toMatch(/SUPABASE_SERVICE_ROLE_KEY/);
+    expect(JSON.stringify(res.body)).not.toMatch(/eyJ|supabase\.co/);
   });
 });

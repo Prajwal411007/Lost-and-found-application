@@ -70,10 +70,12 @@ claimsRouter.post(
 
       const envStatus = getServerEnvStatus();
       if (!envStatus.configured) {
+        const missing = [...envStatus.missingVariables, ...envStatus.placeholderVariables];
         console.error(`[Claims 503] ${formatMissingEnvMessage(envStatus)}`);
         return res.status(503).json({
-          error: 'The service is temporarily unavailable. Please try again.',
-          code: 'SERVICE_UNAVAILABLE',
+          error: `Claim verification service is missing server configuration (${missing.join(', ')}). Ensure SUPABASE_URL (or VITE_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY are set in the server environment.`,
+          code: 'SERVER_CONFIG_MISSING',
+          missing,
         });
       }
 
@@ -297,12 +299,16 @@ claimsRouter.post(
       if (err instanceof ServerConfigError || err?.name === 'ServerConfigError') {
         console.error('[Claims 503]', err.message);
         return res.status(503).json({
-          error: 'The service is temporarily unavailable. Please try again.',
-          code: 'SERVICE_UNAVAILABLE',
+          error: err.message,
+          code: 'SERVER_CONFIG_MISSING',
+          missing: err.missingVariables || [],
         });
       }
       console.error('Error submitting claim:', err);
-      res.status(500).json({ error: err.message || 'Failed to submit claim' });
+      res.status(500).json({
+        error: err.message || 'Failed to submit claim',
+        code: err.code || 'CLAIM_SUBMISSION_FAILED',
+      });
     }
   }
 );
@@ -341,11 +347,13 @@ claimsRouter.get('/', requireAuth, async (req: AuthenticatedRequest, res: Respon
 
     let receivedClaims: any[] = [];
     if (userItemIds.length > 0) {
-      const { data: received } = await supabaseAdmin
+      const { data: received, error: recErr } = await supabaseAdmin
         .from('claims')
-        .select('*, claimant:profiles(id, full_name, avatar_url, created_at), item:items(*, category:categories(*))')
+        .select('*, claimant:profiles!claims_claimant_id_fkey(id, full_name, avatar_url, created_at), item:items(*, category:categories(*))')
         .in('item_id', userItemIds)
         .order('created_at', { ascending: false });
+
+      if (recErr) throw recErr;
 
       // Aggregate claimant account age and history for finder review
       if (received && received.length > 0) {
@@ -422,11 +430,13 @@ claimsRouter.get('/item/:itemId', requireAuth, async (req: AuthenticatedRequest,
     }
 
     // Fetch all claims for item
-    const { data: claims } = await supabaseAdmin
+    const { data: claims, error: claimsErr } = await supabaseAdmin
       .from('claims')
-      .select('*, claimant:profiles(id, full_name, avatar_url, created_at)')
+      .select('*, claimant:profiles!claims_claimant_id_fkey(id, full_name, avatar_url, created_at)')
       .eq('item_id', itemId)
       .order('created_at', { ascending: false });
+
+    if (claimsErr) throw claimsErr;
 
     // Fetch finder's hidden proof details
     const { data: privateDetails } = await supabaseAdmin
@@ -666,9 +676,14 @@ claimsRouter.post(
 );
 
 // POST /api/claims/:id/dispute - Report a problem or dispute with a claim
-const disputeClaimSchema = z.object({
-  dispute_reason: z.string().min(5, 'Please provide reason for dispute'),
-});
+const disputeClaimSchema = z
+  .object({
+    dispute_reason: z.string().min(5, 'Please provide reason for dispute').optional(),
+    reason: z.string().min(5, 'Please provide reason for dispute').optional(),
+  })
+  .refine((d) => Boolean((d.dispute_reason || d.reason || '').trim().length >= 5), {
+    message: 'Please provide at least 5 characters explaining the dispute reason.',
+  });
 
 claimsRouter.post(
   '/:id/dispute',
@@ -677,7 +692,7 @@ claimsRouter.post(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { id } = req.params;
-      const { dispute_reason } = req.body;
+      const dispute_reason = (req.body.dispute_reason || req.body.reason || '').trim();
       const userId = req.user!.id;
 
       const { data: claim, error: fetchErr } = await supabaseAdmin
