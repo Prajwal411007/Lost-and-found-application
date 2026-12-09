@@ -101,17 +101,21 @@ cp .env.example .env
 ```
 Fill in your Supabase credentials:
 ```env
-# Client-accessible keys
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
-
-# Server-only secret key (Backend)
+# Server-only secret credentials (Backend / Vercel Serverless - NEVER expose to browser)
+SUPABASE_URL=https://your-project-ref.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
+
+# Client-accessible public keys (Frontend Vite bundle)
+VITE_SUPABASE_URL=https://your-project-ref.supabase.co
+VITE_SUPABASE_ANON_KEY=your-supabase-anon-key
 
 # URLs
 PORT=3001
 FRONTEND_URL=http://localhost:5173
 ```
+
+> [!IMPORTANT]
+> **Backend Host Environment Note**: In production (Vercel Serverless Functions or Render/Node host), you **must** also add the exact same server variables (`SUPABASE_URL` or `VITE_SUPABASE_URL`, plus `SUPABASE_SERVICE_ROLE_KEY`) in your backend host's **Environment Variables** settings. `SUPABASE_SERVICE_ROLE_KEY` must never use `VITE_` and is never bundled into the frontend.
 
 ### Step 3: Run Database Migrations in Supabase Dashboard
 Go to your Supabase project's **SQL Editor** and run the files in the following order:

@@ -1,5 +1,10 @@
 import { Request, Response, NextFunction } from 'express';
-import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js';
+import {
+  supabaseAdmin,
+  getServerEnvStatus,
+  formatMissingEnvMessage,
+  ServerConfigError,
+} from '../config/supabase.js';
 
 export interface AuthenticatedRequest extends Request {
   user?: {
@@ -15,9 +20,12 @@ export async function requireAuth(req: AuthenticatedRequest, res: Response, next
     return res.status(401).json({ error: 'Unauthorized: Missing or invalid Authorization header' });
   }
 
-  if (!isServerSupabaseConfigured) {
+  const envStatus = getServerEnvStatus();
+  if (!envStatus.configured) {
+    console.error(`[Auth 503] ${formatMissingEnvMessage(envStatus)}`);
     return res.status(503).json({
-      error: 'Supabase credentials not configured on server. Please set SUPABASE_SERVICE_ROLE_KEY and SUPABASE_URL in .env',
+      error: 'The service is temporarily unavailable. Please try again.',
+      code: 'SERVICE_UNAVAILABLE',
     });
   }
 
@@ -36,14 +44,21 @@ export async function requireAuth(req: AuthenticatedRequest, res: Response, next
     };
 
     next();
-  } catch (err) {
+  } catch (err: any) {
+    if (err instanceof ServerConfigError || err?.name === 'ServerConfigError') {
+      console.error(`[Auth 503] ${err.message}`);
+      return res.status(503).json({
+        error: 'The service is temporarily unavailable. Please try again.',
+        code: 'SERVICE_UNAVAILABLE',
+      });
+    }
     return res.status(401).json({ error: 'Unauthorized: Authentication verification failed' });
   }
 }
 
 export async function optionalAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ') || !isServerSupabaseConfigured) {
+  if (!authHeader || !authHeader.startsWith('Bearer ') || !getServerEnvStatus().configured) {
     return next();
   }
 

@@ -60,7 +60,7 @@ export const ItemDetailsPage: React.FC = () => {
   const [isSaved, setIsSaved] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isGeneratingPoster, setIsGeneratingPoster] = useState(false);
-  const { t } = useTranslation(['item', 'claims', 'common']);
+  const { t } = useTranslation(['item', 'claims', 'common', 'errors']);
 
   const handleDownloadPoster = async () => {
     if (!item) return;
@@ -618,7 +618,19 @@ export const ItemDetailsPage: React.FC = () => {
 
       const parsed = await parseJsonSafely<any>(res);
       if (!parsed.ok || !parsed.data) {
-        throw new Error(parsed.error || 'Failed to submit claim.');
+        const isServiceUnavailable =
+          parsed.status === 503 ||
+          parsed.status === 502 ||
+          parsed.status === 504 ||
+          parsed.status === 0 ||
+          parsed.data?.code === 'SERVICE_UNAVAILABLE' ||
+          /SUPABASE_|Database service unavailable|not configured on server/i.test(parsed.error || '');
+
+        throw new Error(
+          isServiceUnavailable
+            ? t('errors:SERVICE_TEMPORARILY_UNAVAILABLE', 'The service is temporarily unavailable. Please try again.')
+            : parsed.error || 'Failed to submit claim.'
+        );
       }
       const data = parsed.data;
 

@@ -1,6 +1,11 @@
 import { Router, Response } from 'express';
 import * as z from 'zod';
-import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js';
+import {
+  supabaseAdmin,
+  getServerEnvStatus,
+  formatMissingEnvMessage,
+  ServerConfigError,
+} from '../config/supabase.js';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { strictActionLimiter } from '../middleware/rateLimiter.js';
@@ -63,8 +68,13 @@ claimsRouter.post(
       const claimantId = req.user!.id;
       const { item_id, verification_answers, proof_files } = req.body;
 
-      if (!isServerSupabaseConfigured) {
-        return res.status(503).json({ error: 'Database service unavailable' });
+      const envStatus = getServerEnvStatus();
+      if (!envStatus.configured) {
+        console.error(`[Claims 503] ${formatMissingEnvMessage(envStatus)}`);
+        return res.status(503).json({
+          error: 'The service is temporarily unavailable. Please try again.',
+          code: 'SERVICE_UNAVAILABLE',
+        });
       }
 
       // 1. Verify item exists and claimant is NOT the reporter
@@ -284,6 +294,13 @@ claimsRouter.post(
         },
       });
     } catch (err: any) {
+      if (err instanceof ServerConfigError || err?.name === 'ServerConfigError') {
+        console.error('[Claims 503]', err.message);
+        return res.status(503).json({
+          error: 'The service is temporarily unavailable. Please try again.',
+          code: 'SERVICE_UNAVAILABLE',
+        });
+      }
       console.error('Error submitting claim:', err);
       res.status(500).json({ error: err.message || 'Failed to submit claim' });
     }
@@ -293,7 +310,7 @@ claimsRouter.post(
 // GET /api/claims - Get claims for current user (claims submitted by me & received on my found items)
 claimsRouter.get('/', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
   setNoStoreHeaders(res);
-  if (!isServerSupabaseConfigured) {
+  if (!getServerEnvStatus().configured) {
     return res.json({ submittedClaims: [], receivedClaims: [] });
   }
   triggerThrottledReminders();
@@ -372,7 +389,7 @@ claimsRouter.get('/', requireAuth, async (req: AuthenticatedRequest, res: Respon
 
 // GET /api/claims/item/:itemId - Side-by-side claim review for item finder
 claimsRouter.get('/item/:itemId', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
-  if (!isServerSupabaseConfigured) {
+  if (!getServerEnvStatus().configured) {
     return res.json({ claims: [], privateDetails: [] });
   }
 

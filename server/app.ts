@@ -20,9 +20,9 @@ import { reviewsRouter } from './routes/reviews.js';
 import { visionRouter } from './routes/vision.js';
 import { communityRouter } from './routes/community.js';
 import { metaRouter, handleItemRouteCrawler } from './routes/meta.js';
-import { isServerSupabaseConfigured } from './config/supabase.js';
+import { getServerEnvStatus, loadProjectEnv } from './config/env.js';
 
-dotenv.config();
+loadProjectEnv();
 
 export const app = express();
 
@@ -79,12 +79,18 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // Rate limiting on all API routes
 app.use('/api', apiLimiter);
 
-// Health Check
-app.get('/api/health', (req, res) => {
+// Health Check (booleans only; never prints secret values)
+app.get('/api/health', (_req, res) => {
+  const envStatus = getServerEnvStatus();
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString(),
-    supabaseConfigured: isServerSupabaseConfigured,
+    configured: envStatus.configured,
+    supabaseConfigured: envStatus.configured,
+    supabaseUrlConfigured: envStatus.supabaseUrlConfigured,
+    serviceRoleKeyConfigured: envStatus.serviceRoleKeyConfigured,
+    viteSupabaseUrlConfigured: envStatus.viteSupabaseUrlConfigured,
+    viteAnonKeyConfigured: envStatus.viteAnonKeyConfigured,
   });
 });
 
