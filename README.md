@@ -62,6 +62,15 @@ A production-grade, responsive, and privacy-preserving web platform for reportin
    - **Community Impact & Privacy Opt-in**: Dual opt-in success stories wall (`finder_opt_in` AND `claimant_opt_in`), monthly top finders leaderboard (respecting `leaderboard_opt_in`), and live database activity ticker.
    - **Smart Notifications & Quiet Hours**: Monday weekly digest preference, quiet hours time window schedule (`quiet_hours_enabled`, `quiet_hours_start`, `quiet_hours_end`), and dashboard smart suggestions strip.
    - **Micro-Interactions & Accessibility**: Shimmering skeleton loaders, interactive favorite heart button, mobile bottom navigation bar (`Home`, `Browse`, `Report`, `Messages`, `Profile`), and 4-step onboarding tour replayable from Help.
+10. **Safety, Privacy & Governance Suite (Migrations 015–021)**:
+   - **"What to do next" Checklist**: Category-specific persistent recovery action checklists after submitting a lost report (`item_checklist_progress`), supporting user-added official authority URLs without hardcoded bank/authority numbers.
+   - **Private Sightings & Tips**: Authenticated users can send private sighting tips (`item_sighting_tips`) visible strictly to the report owner, sender, and admins, with rate limits, abuse reporting, and helpful/dismiss toggles.
+   - **Client-Side Photo Privacy Blur**: Canvas-based blur editor (`PhotoBlurModal`) in report forms so only the blurred photo ever leaves the browser, with an automatic sensitive-category blur prompt for IDs and cards.
+   - **Category-Specific Smart Fields**: Dynamic extra fields stored in `items.smart_fields` (`jsonb`), incorporated into matching explanations while isolating sensitive fields (`serial_or_imei`, `lock_screen`, `contents`, `microchip_id`) into `item_private_details`.
+   - **Server-Side Draft Autosave**: Authenticated debounced draft persistence in `report_drafts` (never storing sensitive draft text in `localStorage`) with restore/delete controls and 30-day scheduled expiration (`cleanup_expired_report_drafts()`).
+   - **Privacy Centre (`/privacy-centre`)**: Export personal data archive as JSON (`GET /api/privacy/export`), review active sessions & sign out other devices, manage visibility/notification toggles, and safely delete accounts (blocked `409` while any claim or handover is active; anonymises messages and closed claim records).
+   - **Accessibility Quick Panel**: Navbar accessibility menu and profile persistence (`profiles.accessibility_prefs`) supporting 3 text sizes, high-contrast mode, reduced motion, and a dyslexia-friendly font stack.
+   - **Admin Audit Log & Multilingual Abuse Filters**: Append-only audit logs (`who, what, when, why`, visible only to admins) across moderation actions (hiding listings, suspending users, changing roles, resolving reports), plus configurable blocked words/regex filters (`blocked_terms`) in English, Kannada, and Hindi that flag suspicious listings and messages for review without silently deleting them.
 
 ---
 
@@ -70,7 +79,7 @@ A production-grade, responsive, and privacy-preserving web platform for reportin
 - **Frontend**: React 18, Vite 5, TypeScript, Tailwind CSS, Lucide React, React Router v6, React Hook Form + Zod, TanStack Query v5, Leaflet.
 - **Backend**: Node.js v20.18, Express, TypeScript, Helmet, CORS, Express Rate Limit, Zod validation.
 - **Data & Auth**: Supabase (PostgreSQL, Row-Level Security, Auth, Storage bucket `'item-images'`).
-- **Testing**: Vitest, React Testing Library, Supertest (26/26 automated tests passing across 5 suites).
+- **Testing**: Vitest, React Testing Library, Supertest (214 automated tests passing across 33 suites).
 
 ---
 
@@ -133,7 +142,14 @@ Go to your Supabase project's **SQL Editor** and run the files in the following 
 12. `supabase/migrations/012_advanced_features_and_polish.sql`: Smarter matching columns (`image_phash`, `color`, `brand`, `confidence_tier`), community impact stories (`community_stories`), and quiet hours / weekly digest preferences.
 13. `supabase/migrations/013_fix_items_rls_and_grants.sql`: Ensures safe `authenticated`/`anon` table grants and RLS policies on `items`.
 14. `supabase/migrations/014_performance_matching_jobs_and_maps.sql`: Composite & geo bounding-box indexes, `search_vector` + `normalized_tokens` columns, `find_match_candidates` pre-filtering RPC, `match_jobs` background retry queue (RLS locked), and claim reminder tracking.
-15. `supabase/seed.sql` (Optional Demo Data): Creates test users in `auth.users`, profiles, sample items, realistic matches, and claims.
+15. `supabase/migrations/015_lost_checklist.sql`: Persistent per-user "What to do next" checklist table (`item_checklist_progress`) with owner/admin RLS.
+16. `supabase/migrations/016_sightings_tips.sql`: Private sighting tips table (`item_sighting_tips`) with owner/sender/admin RLS.
+17. `supabase/migrations/017_category_smart_fields.sql`: Adds `items.smart_fields` (`jsonb`) + GIN index.
+18. `supabase/migrations/018_report_drafts.sql`: Server-side `report_drafts` table (owner-only RLS) and 30-day expiry cleanup function.
+19. `supabase/migrations/019_privacy_centre.sql`: Adds `profiles.profile_visibility`, `user_sessions` (owner RLS), and safe `ON DELETE SET NULL` foreign keys for account anonymisation.
+20. `supabase/migrations/020_accessibility_settings.sql`: Adds `profiles.accessibility_prefs` JSONB column with schema validation.
+21. `supabase/migrations/021_admin_audit_abuse_filters.sql`: Adds `moderation_flagged` columns on `items`/`messages`, `blocked_terms` (admin RLS), and starter English/Kannada/Hindi scam filters.
+22. `supabase/seed.sql` (Optional Demo Data): Creates test users in `auth.users`, profiles, sample items, realistic matches, and claims.
 
 Verify Postgres query plans in Supabase SQL Editor with `scripts/explain-queries.sql`, or run performance benchmarks locally against a temporary 50,000-item dataset with:
 ```bash

@@ -5,6 +5,7 @@ import { requireAuth, AuthenticatedRequest } from '../middleware/auth.js';
 import { validateBody } from '../middleware/validate.js';
 import { sendNotification } from '../services/notificationService.js';
 import { redactSensitiveData } from '../services/redaction.js';
+import { screenMessageForAbuse } from '../services/abuseFilter.js';
 
 export const messagesRouter = Router();
 
@@ -156,7 +157,17 @@ messagesRouter.post(
         linkUrl: `/messages?conversation=${conversation_id}`,
       });
 
-      res.status(201).json({ message });
+      // Non-destructive multilingual blocked-terms screening (flags message for review rather than silently deleting)
+      const abuseScreen = message?.id
+        ? await screenMessageForAbuse({
+            messageId: message.id,
+            conversationId: conversation_id,
+            senderId,
+            content: safeContent,
+          })
+        : { flagged: false };
+
+      res.status(201).json({ message, moderationFlagged: abuseScreen.flagged });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to send message' });
     }

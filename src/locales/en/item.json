@@ -94,5 +94,190 @@
     "native_share": "More Sharing Options...",
     "lost_text": "Lost item in {{area}}: \"{{title}}\". Can you help reunite it?",
     "found_text": "Found item in {{area}}: \"{{title}}\". Help find the owner!"
+  },
+  "next_steps": {
+    "title": "What to do next",
+    "just_submitted_subtitle": "Your lost report is live. Take these practical category steps right away:",
+    "subtitle": "Track your recovery steps privately. Only you can view or update this checklist.",
+    "progress": "{{done}}/{{total}} done",
+    "saved": "Saved",
+    "load_error": "Could not load checklist progress.",
+    "save_error": "Could not save progress.",
+    "official_links_title": "Your Official Reference Websites (Optional)",
+    "official_links_hint": "Add links only to official websites you use yourself. Never paste bank account numbers or card details.",
+    "add_link_btn": "Add Website",
+    "link_label_placeholder": "e.g. Find My Device portal",
+    "link_label_required": "Please enter a website name.",
+    "link_url_invalid": "Please enter a valid http:// or https:// website URL.",
+    "disclaimer": "These items are practical reminders only and do not constitute legal or financial advice.",
+    "groups": {
+      "phones": {
+        "steps": {
+          "block_sim": {
+            "title": "Block your SIM card with your mobile carrier",
+            "detail": "Request a temporary SIM suspension via your carrier's official website or support portal to prevent unauthorized calls or OTPs."
+          },
+          "device_finder": {
+            "title": "Use your device-finder service",
+            "detail": "Sign in to Find My iPhone or Google Find My Device to view the last known location, play a sound, or trigger remote lock."
+          },
+          "note_imei": {
+            "title": "Note your IMEI and serial number",
+            "detail": "Copy the 15-digit IMEI from your device box or account history so you have it ready for lost-device registration."
+          },
+          "change_passwords": {
+            "title": "Secure signed-in email and payment accounts",
+            "detail": "Sign out the missing device from active account sessions and update key passwords."
+          },
+          "check_desks": {
+            "title": "Check nearby lost & found desks",
+            "detail": "Ask transit staff, campus security, or venue reception near where you last used your phone."
+          }
+        }
+      },
+      "cards_wallets": {
+        "steps": {
+          "block_cards": {
+            "title": "Freeze or block your bank cards immediately",
+            "detail": "Use your bank's official mobile app or website to freeze or cancel debit and credit cards."
+          },
+          "check_transactions": {
+            "title": "Review recent transactions",
+            "detail": "Check your statements for any unfamiliar charges and report unauthorized activity through your bank's official channel."
+          },
+          "check_desks": {
+            "title": "Check venue or transit lost & found desks",
+            "detail": "Wallets and cards are frequently turned in to nearby reception counters or transit offices."
+          },
+          "note_ids_inside": {
+            "title": "List any IDs or passes that were inside",
+            "detail": "Keep track of student IDs, transit passes, or licences that may need separate replacement requests."
+          }
+        }
+      },
+      "identity_docs": {
+        "steps": {
+          "report_authority": {
+            "title": "Report the loss to the issuing authority",
+            "detail": "Notify the relevant official portal or local authority following their standard lost-document procedure."
+          },
+          "apply_duplicate": {
+            "title": "Prepare a duplicate document request",
+            "detail": "Gather any digital copies or acknowledgment numbers needed on the issuing authority's official portal."
+          },
+          "check_desks": {
+            "title": "Check nearby reception or campus desks",
+            "detail": "Documents dropped near public buildings or libraries are often handed over to security or reception."
+          },
+          "watch_matches": {
+            "title": "Watch FindIt matches and alerts",
+            "detail": "Do not post full document numbers publicly; verify ownership privately through FindIt claims."
+          }
+        }
+      },
+      "keys": {
+        "steps": {
+          "change_locks_if_address": {
+            "title": "Change locks if your address or ID was attached",
+            "detail": "If anything on the keyring could identify your home, room, or vehicle location, update your locks as a precaution."
+          },
+          "check_desks": {
+            "title": "Check nearby reception, guard, or transit desks",
+            "detail": "Keys are commonly handed in at building lobbies, cafés, parking booths, or campus security."
+          },
+          "retrace_route": {
+            "title": "Retrace your last walking path",
+            "detail": "Check along curbs, benches, and doorways where keys may have slipped out silently."
+          }
+        }
+      },
+      "laptops_bags": {
+        "steps": {
+          "change_passwords": {
+            "title": "Update important account passwords",
+            "detail": "Rotate passwords for email, cloud storage, and work/university portals that were logged in on the laptop."
+          },
+          "remote_lock": {
+            "title": "Enable remote lock or device tracking",
+            "detail": "Use your operating system's official device management portal to lock the screen or mark it as lost."
+          },
+          "note_serial": {
+            "title": "Keep the serial number and receipt handy",
+            "detail": "Keep your purchase invoice or serial number ready for ownership verification if a match appears."
+          },
+          "check_desks": {
+            "title": "Ask venue, library, or transit lost & found desks",
+            "detail": "Bags left at cafés, classrooms, or trains are often stored behind the front desk for safekeeping."
+          }
+        }
+      },
+      "pets": {
+        "steps": {
+          "contact_shelters": {
+            "title": "Contact nearby animal shelters",
+            "detail": "Share a clear description and recent photo with local animal shelters and municipal pounds in your area."
+          },
+          "post_nearby_alert": {
+            "title": "Post a nearby community alert",
+            "detail": "Print a poster from your report and share the sighting area with neighbours and local community groups."
+          },
+          "check_microchip": {
+            "title": "Verify microchip registration details",
+            "detail": "Confirm that your microchip registry contact information is current on the registry's official website."
+          },
+          "search_neighborhood": {
+            "title": "Search quiet hiding spots at dusk and dawn",
+            "detail": "Check nearby porches, parks, and garages calmly with familiar sounds or treats."
+          }
+        }
+      },
+      "default": {
+        "steps": {
+          "retrace_route": {
+            "title": "Retrace your steps and ask nearby staff",
+            "detail": "Revisit the places you stopped at around the time the item went missing."
+          },
+          "check_desks": {
+            "title": "Check local lost & found desks",
+            "detail": "Check verified drop-off desks and venue reception counters near your report area."
+          },
+          "watch_matches": {
+            "title": "Keep an eye on FindIt match alerts",
+            "detail": "Enable match notifications so you are alerted quickly when a similar found report is posted."
+          }
+        }
+      }
+    }
+  },
+  "tips": {
+    "public_title": "Spotted this item somewhere?",
+    "public_subtitle": "Send a private tip to the owner. Tips are never shown publicly.",
+    "cta_button": "I may have seen this",
+    "login_required": "Log in to send a tip",
+    "place_label": "Approximate Place Seen *",
+    "place_placeholder": "e.g. Near Indiranagar Metro East gate",
+    "message_label": "Sighting Details *",
+    "message_placeholder": "Describe when you saw it, what it was near, or any helpful details...",
+    "photo_label": "Add Optional Photo",
+    "submit_btn": "Send Private Tip",
+    "submit_success": "Your private sighting tip was sent directly to the report owner.",
+    "submit_error": "Could not send sighting tip. Please try again.",
+    "load_error": "Unable to load sighting tips right now.",
+    "validation_message": "Please describe briefly what you saw (at least 5 characters).",
+    "validation_place": "Please enter an approximate location.",
+    "photo_too_large": "Photo must be smaller than 5 MB.",
+    "photo_invalid_type": "Only JPG, PNG, or WEBP images are allowed.",
+    "owner_inbox_title": "Private Sighting Tips",
+    "owner_inbox_subtitle": "Only visible to you. Mark helpful tips or dismiss/report spam.",
+    "empty_state": "No sighting tips yet. When community members spot something, their private tips will appear here.",
+    "photo_alt": "Sighting tip attachment",
+    "mark_helpful": "Helpful",
+    "dismiss": "Dismiss",
+    "report_abuse": "Report Abuse",
+    "report_reason_placeholder": "Explain why this tip is spam or abusive...",
+    "status_pending": "Pending",
+    "status_helpful": "Helpful",
+    "status_dismissed": "Dismissed",
+    "status_reported": "Reported"
   }
 }

@@ -19,7 +19,12 @@ import {
   ChevronRight,
   MapPin,
   BarChart3,
+  EyeOff,
+  Eye,
+  Plus,
+  Filter,
 } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/contexts/AuthContext';
 import { Profile, AbuseReport, Item } from '@/types';
@@ -30,9 +35,10 @@ import { ConfigurationRequired } from '@/components/common/ConfigurationRequired
 import { apiUrl, parseJsonSafely } from '@/lib/api';
 
 export const AdminPage: React.FC = () => {
+  const { t } = useTranslation('admin');
   const { user, profile, isAdmin, isConfigured } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'moderation' | 'users' | 'categories' | 'insights' | 'audit'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'moderation' | 'items' | 'users' | 'filters' | 'insights' | 'audit'>('overview');
   const [stats, setStats] = useState({
     totalUsers: 0,
     totalItems: 0,
@@ -44,6 +50,14 @@ export const AdminPage: React.FC = () => {
   const [reports, setReports] = useState<AbuseReport[]>([]);
   const [fraudFlags, setFraudFlags] = useState<any[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [adminItems, setAdminItems] = useState<any[]>([]);
+  const [blockedTerms, setBlockedTerms] = useState<any[]>([]);
+  const [newTerm, setNewTerm] = useState('');
+  const [newTermLang, setNewTermLang] = useState<'en' | 'kn' | 'hi' | 'all'>('en');
+  const [newTermSeverity, setNewTermSeverity] = useState<'low' | 'medium' | 'high'>('medium');
+  const [newTermRegex, setNewTermRegex] = useState(false);
+  const [newTermNotes, setNewTermNotes] = useState('');
+  const [filterError, setFilterError] = useState<string | null>(null);
   const [usersList, setUsersList] = useState<Profile[]>([]);
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [isLoading, setIsLoading] = useState(true);
@@ -101,6 +115,20 @@ export const AdminPage: React.FC = () => {
       if (auditParsed.ok && auditParsed.data) {
         setAuditLogs(auditParsed.data.logs || []);
       }
+
+      // 5. Recent items for moderation visibility toggles
+      const itemsRes = await fetch(apiUrl('/api/admin/items'), { headers });
+      const itemsParsed = await parseJsonSafely<any>(itemsRes);
+      if (itemsParsed.ok && itemsParsed.data) {
+        setAdminItems(itemsParsed.data.items || []);
+      }
+
+      // 6. Configurable Multilingual Abuse Filters
+      const termsRes = await fetch(apiUrl('/api/admin/blocked-terms'), { headers });
+      const termsParsed = await parseJsonSafely<any>(termsRes);
+      if (termsParsed.ok && termsParsed.data) {
+        setBlockedTerms(termsParsed.data.terms || []);
+      }
     } catch (err) {
       console.error('Error loading admin console:', err);
     } finally {
@@ -148,6 +176,9 @@ export const AdminPage: React.FC = () => {
   }
 
   const handleUpdateReportStatus = async (reportId: string, status: string) => {
+    const reason =
+      prompt(t('actions.reason_prompt'), status === 'actioned' ? 'Resolved after moderator review' : 'Dismissed after moderator review') ||
+      undefined;
     setActionInProgress(reportId);
     try {
       const session = (await supabase.auth.getSession()).data.session;
@@ -157,13 +188,14 @@ export const AdminPage: React.FC = () => {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${session?.access_token}`,
         },
-        body: JSON.stringify({ status }),
+        body: JSON.stringify({ status, reason, admin_notes: reason }),
       });
 
       if (res.ok) {
         setReports((prev) =>
           prev.map((r) => (r.id === reportId ? { ...r, status: status as any } : r))
         );
+        await loadAdminData();
       }
     } catch (err) {
       console.error('Error updating report status:', err);
@@ -174,7 +206,8 @@ export const AdminPage: React.FC = () => {
 
   const handleToggleUserBan = async (userId: string, currentBan: boolean) => {
     const nextBan = !currentBan;
-    if (!confirm(`${nextBan ? 'Suspend' : 'Reinstate'} this user account?`)) return;
+    const reason = prompt(t('actions.reason_prompt'), nextBan ? 'Policy violation suspension' : 'Reinstated after review');
+    if (!reason || reason.trim().length < 2) return;
 
     setActionInProgress(userId);
     try {
@@ -185,16 +218,123 @@ export const AdminPage: React.FC = () => {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${session?.access_token}`,
         },
-        body: JSON.stringify({ is_banned: nextBan }),
+        body: JSON.stringify({ is_banned: nextBan, reason: reason.trim() }),
       });
 
       if (res.ok) {
         setUsersList((prev) =>
           prev.map((u) => (u.id === userId ? { ...u, is_banned: nextBan } : u))
         );
+        await loadAdminData();
       }
     } catch (err) {
       console.error('Error toggling ban:', err);
+    } finally {
+      setActionInProgress(null);
+    }
+  };
+
+  const handleChangeUserRole = async (userId: string, nextRole: string) => {
+    const reason = prompt(t('actions.reason_prompt'), `Role updated to ${nextRole}`);
+    if (!reason || reason.trim().length < 3) return;
+    setActionInProgress(userId);
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      const res = await fetch(apiUrl(`/api/admin/users/${userId}/role`), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`,
+        },
+        body: JSON.stringify({ role: nextRole, reason: reason.trim() }),
+      });
+      if (res.ok) {
+        await loadAdminData();
+      }
+    } catch (err) {
+      console.error('Error updating user role:', err);
+    } finally {
+      setActionInProgress(null);
+    }
+  };
+
+  const handleToggleItemVisibility = async (itemId: string, currentHidden: boolean) => {
+    const nextHidden = !currentHidden;
+    const reason = prompt(t('actions.reason_prompt'), nextHidden ? 'Hidden pending moderation check' : 'Restored after moderation review');
+    if (!reason || reason.trim().length < 3) return;
+    setActionInProgress(itemId);
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      const res = await fetch(apiUrl(`/api/admin/items/${itemId}/visibility`), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`,
+        },
+        body: JSON.stringify({ is_hidden: nextHidden, reason: reason.trim() }),
+      });
+      if (res.ok) {
+        await loadAdminData();
+      }
+    } catch (err) {
+      console.error('Error toggling item visibility:', err);
+    } finally {
+      setActionInProgress(null);
+    }
+  };
+
+  const handleAddBlockedTerm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFilterError(null);
+    if (newTerm.trim().length < 2) {
+      setFilterError(t('filters.invalid_term'));
+      return;
+    }
+    setActionInProgress('add-term');
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      const res = await fetch(apiUrl('/api/admin/blocked-terms'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`,
+        },
+        body: JSON.stringify({
+          term: newTerm.trim(),
+          language: newTermLang,
+          is_regex: newTermRegex,
+          severity: newTermSeverity,
+          notes: newTermNotes.trim() || undefined,
+        }),
+      });
+      const parsed = await parseJsonSafely<any>(res);
+      if (!parsed.ok) {
+        setFilterError(parsed.error || 'Failed to add rule');
+        return;
+      }
+      setNewTerm('');
+      setNewTermNotes('');
+      setNewTermRegex(false);
+      await loadAdminData();
+    } finally {
+      setActionInProgress(null);
+    }
+  };
+
+  const handleDeleteBlockedTerm = async (termId: string) => {
+    setActionInProgress(termId);
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      const res = await fetch(apiUrl(`/api/admin/blocked-terms/${termId}`), {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${session?.access_token}`,
+        },
+      });
+      if (res.ok) {
+        setBlockedTerms((prev) => prev.filter((item) => item.id !== termId));
+        await loadAdminData();
+      }
     } finally {
       setActionInProgress(null);
     }
@@ -280,23 +420,25 @@ export const AdminPage: React.FC = () => {
       {/* Navigation Tabs */}
       <div className="border-b border-slate-200 dark:border-slate-800 flex space-x-2 text-sm font-semibold overflow-x-auto">
         {[
-          { id: 'overview', label: 'Platform Analytics', icon: Activity },
-          { id: 'moderation', label: `Moderation Queue (${reports.filter((r) => r.status === 'pending').length + fraudFlags.filter((f) => f.status === 'pending').length})`, icon: Flag },
-          { id: 'users', label: `User Management (${usersList.length})`, icon: Users },
-          { id: 'insights', label: 'Hotspots & Insights', icon: MapPin },
-          { id: 'audit', label: `Audit Trail (${auditLogs.length})`, icon: Clock },
-        ].map((t) => (
+          { id: 'overview', label: t('tabs.overview'), icon: Activity },
+          { id: 'moderation', label: `${t('tabs.reports')} (${reports.filter((r) => r.status === 'pending').length + fraudFlags.filter((f) => f.status === 'pending').length})`, icon: Flag },
+          { id: 'items', label: `${t('tabs.items')} (${adminItems.length})`, icon: Package },
+          { id: 'users', label: `${t('tabs.users')} (${usersList.length})`, icon: Users },
+          { id: 'filters', label: t('tabs.filters', { count: blockedTerms.length }), icon: Filter },
+          { id: 'insights', label: t('tabs.insights'), icon: MapPin },
+          { id: 'audit', label: t('tabs.audit_trail', { count: auditLogs.length }), icon: Clock },
+        ].map((tabItem) => (
           <button
-            key={t.id}
-            onClick={() => setActiveTab(t.id as any)}
-            className={`py-3 px-4 border-b-2 flex items-center space-x-2 transition ${
-              activeTab === t.id
+            key={tabItem.id}
+            onClick={() => setActiveTab(tabItem.id as any)}
+            className={`py-3 px-4 border-b-2 flex items-center space-x-2 whitespace-nowrap transition cursor-pointer ${
+              activeTab === tabItem.id
                 ? 'border-rose-600 text-rose-600 dark:text-rose-400'
                 : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <t.icon className="w-4 h-4" />
-            <span>{t.label}</span>
+            <tabItem.icon className="w-4 h-4" />
+            <span>{tabItem.label}</span>
           </button>
         ))}
       </div>
@@ -564,18 +706,33 @@ export const AdminPage: React.FC = () => {
                           {r.status === 'pending' && (
                             <>
                               <button
+                                onClick={() => handleUpdateReportStatus(r.id, 'actioned')}
+                                disabled={actionInProgress === r.id}
+                                className="px-3 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-lg"
+                              >
+                                {t('actions.resolve_report')}
+                              </button>
+                              <button
                                 onClick={() => handleUpdateReportStatus(r.id, 'dismissed')}
                                 disabled={actionInProgress === r.id}
                                 className="px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg"
                               >
-                                Dismiss Report
+                                {t('actions.dismiss_report')}
                               </button>
+                              {r.reported_item_id && (
+                                <button
+                                  onClick={() => handleToggleItemVisibility(r.reported_item_id!, false)}
+                                  className="px-3 py-1.5 text-xs font-semibold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg flex items-center"
+                                >
+                                  <EyeOff className="w-3.5 h-3.5 mr-1" /> {t('actions.hide_item')}
+                                </button>
+                              )}
                               {r.reported_item_id && (
                                 <button
                                   onClick={() => handleAdminDeleteItem(r.reported_item_id!, r.id)}
                                   className="px-3 py-1.5 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg shadow-xs flex items-center"
                                 >
-                                  <Trash2 className="w-3.5 h-3.5 mr-1" /> Remove Listing
+                                  <Trash2 className="w-3.5 h-3.5 mr-1" /> {t('actions.delete_item')}
                                 </button>
                               )}
                             </>
@@ -627,15 +784,24 @@ export const AdminPage: React.FC = () => {
                             <span className="text-slate-400 block">{u.email}</span>
                           </td>
                           <td className="p-3.5">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                u.role === 'admin'
-                                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-950'
-                                  : 'bg-slate-100 text-slate-700'
-                              }`}
-                            >
-                              {u.role}
-                            </span>
+                            {u.id === user?.id ? (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-rose-100 text-rose-800 dark:bg-rose-950">
+                                {u.role}
+                              </span>
+                            ) : (
+                              <select
+                                aria-label={`${t('actions.change_role')}: ${u.full_name || u.email}`}
+                                value={u.role}
+                                disabled={actionInProgress === u.id}
+                                onChange={(e) => handleChangeUserRole(u.id, e.target.value)}
+                                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
+                              >
+                                <option value="user">user</option>
+                                <option value="org_staff">org_staff</option>
+                                <option value="moderator">moderator</option>
+                                <option value="admin">admin</option>
+                              </select>
+                            )}
                           </td>
                           <td className="p-3.5">
                             {u.is_banned ? (
@@ -660,7 +826,7 @@ export const AdminPage: React.FC = () => {
                                     : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
                                 }`}
                               >
-                                {u.is_banned ? 'Unban User' : 'Suspend Account'}
+                                {u.is_banned ? t('actions.unban_user') : t('actions.ban_user')}
                               </button>
                             )}
                           </td>
@@ -673,6 +839,198 @@ export const AdminPage: React.FC = () => {
             </div>
           )}
 
+          {/* TAB: ITEMS MODERATION & VISIBILITY */}
+          {activeTab === 'items' && (
+            <div className="space-y-4">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                {t('items_mod.title')}
+              </h3>
+              <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-xs">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 text-slate-500 uppercase tracking-wider font-semibold">
+                      <tr>
+                        <th className="p-3.5">Title</th>
+                        <th className="p-3.5">Status</th>
+                        <th className="p-3.5">Visibility / Flags</th>
+                        <th className="p-3.5 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
+                      {adminItems.map((it) => (
+                        <tr key={it.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/20">
+                          <td className="p-3.5">
+                            <Link to={`/items/${it.id}`} className="font-bold text-slate-900 dark:text-white hover:underline">
+                              {it.title}
+                            </Link>
+                            <span className="block text-[10px] text-slate-400">
+                              {it.type} • {it.location_city}
+                            </span>
+                          </td>
+                          <td className="p-3.5 uppercase font-semibold text-[11px]">{it.status}</td>
+                          <td className="p-3.5 space-y-1">
+                            <span
+                              className={`inline-flex px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                it.is_hidden
+                                  ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                                  : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                              }`}
+                            >
+                              {it.is_hidden ? t('items_mod.hidden_badge') : t('items_mod.visible_badge')}
+                            </span>
+                            {it.moderation_flagged && (
+                              <span className="block text-[10px] text-amber-600 dark:text-amber-400 font-semibold">
+                                {t('items_mod.flagged_badge')}: {it.moderation_flag_reason}
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3.5 text-right">
+                            <button
+                              type="button"
+                              disabled={actionInProgress === it.id}
+                              onClick={() => handleToggleItemVisibility(it.id, Boolean(it.is_hidden))}
+                              className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-semibold border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                            >
+                              {it.is_hidden ? <Eye className="w-3.5 h-3.5 mr-1" /> : <EyeOff className="w-3.5 h-3.5 mr-1" />}
+                              {it.is_hidden ? t('actions.unhide_item') : t('actions.hide_item')}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: MULTILINGUAL ABUSE FILTERS */}
+          {activeTab === 'filters' && (
+            <div className="space-y-5">
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <Filter className="w-4 h-4 text-teal-600" />
+                  <span>{t('filters.title')}</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">{t('filters.subtitle')}</p>
+              </div>
+
+              <form
+                onSubmit={handleAddBlockedTerm}
+                className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end"
+              >
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t('filters.term_label')}
+                  </label>
+                  <input
+                    type="text"
+                    value={newTerm}
+                    onChange={(e) => setNewTerm(e.target.value)}
+                    placeholder={t('filters.term_placeholder')}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t('filters.language_label')}
+                  </label>
+                  <select
+                    value={newTermLang}
+                    onChange={(e) => setNewTermLang(e.target.value as any)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="en">English (en)</option>
+                    <option value="kn">ಕನ್ನಡ (kn)</option>
+                    <option value="hi">हिन्दी (hi)</option>
+                    <option value="all">All Languages</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t('filters.severity_label')}
+                  </label>
+                  <select
+                    value={newTermSeverity}
+                    onChange={(e) => setNewTermSeverity(e.target.value as any)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  >
+                    <option value="low">Low</option>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    {t('filters.notes_label')}
+                  </label>
+                  <input
+                    type="text"
+                    value={newTermNotes}
+                    onChange={(e) => setNewTermNotes(e.target.value)}
+                    className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                  />
+                </div>
+                <label className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 py-2">
+                  <input
+                    type="checkbox"
+                    checked={newTermRegex}
+                    onChange={(e) => setNewTermRegex(e.target.checked)}
+                    className="rounded border-slate-300 text-teal-600"
+                  />
+                  <span>{t('filters.regex_label')}</span>
+                </label>
+                <button
+                  type="submit"
+                  disabled={actionInProgress === 'add-term'}
+                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{t('filters.add_btn')}</span>
+                </button>
+                {filterError && (
+                  <p className="sm:col-span-full text-xs text-rose-600 dark:text-rose-400">{filterError}</p>
+                )}
+              </form>
+
+              {blockedTerms.length === 0 ? (
+                <EmptyState title={t('filters.empty')} description={t('filters.subtitle')} />
+              ) : (
+                <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-700">
+                  {blockedTerms.map((termRow) => (
+                    <div key={termRow.id} className="p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-xs text-slate-900 dark:text-white">{termRow.term}</span>
+                          <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-700 text-[10px] font-bold uppercase">
+                            {termRow.language}
+                          </span>
+                          {termRow.is_regex && (
+                            <span className="px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                              REGEX
+                            </span>
+                          )}
+                          <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[10px] font-bold uppercase">
+                            {termRow.severity}
+                          </span>
+                        </div>
+                        {termRow.notes && <p className="text-[11px] text-slate-500">{termRow.notes}</p>}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteBlockedTerm(termRow.id)}
+                        disabled={actionInProgress === termRow.id}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer self-start sm:self-auto"
+                      >
+                        {t('filters.remove_btn')}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* TAB: AUDIT TRAIL */}
           {activeTab === 'audit' && (
             <div className="space-y-4">
@@ -680,22 +1038,17 @@ export const AdminPage: React.FC = () => {
                 <div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                     <Shield className="w-4 h-4 text-emerald-600" />
-                    Immutable Administrative Audit Trail
+                    {t('audit.title')}
                   </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Protected by PostgreSQL Row Level Security with append-only policies (updates and deletes strictly blocked).
-                  </p>
+                  <p className="text-xs text-slate-500 mt-0.5">{t('audit.subtitle')}</p>
                 </div>
                 <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                  {auditLogs.length} Records Logged
+                  {t('audit.records_logged', { count: auditLogs.length })}
                 </span>
               </div>
 
               {auditLogs.length === 0 ? (
-                <EmptyState
-                  title="Audit trail is empty"
-                  description="Administrative actions (warnings, locks, suspensions, dismissals) will appear here."
-                />
+                <EmptyState title={t('audit.empty_title')} description={t('audit.empty_desc')} />
               ) : (
                 <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-xs">
                   <div className="overflow-x-auto">
@@ -722,21 +1075,21 @@ export const AdminPage: React.FC = () => {
                               <span className="font-bold text-slate-900 dark:text-white block">
                                 {log.admin?.full_name || log.admin?.email || 'Admin'}
                               </span>
-                              <span className="text-[10px] text-slate-400 font-mono">{log.admin_id.substring(0, 8)}...</span>
+                              <span className="text-[10px] text-slate-400 font-mono">{log.admin_id?.substring(0, 8)}...</span>
                             </td>
                             <td className="p-3.5">
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  log.action === 'suspend_user'
+                                  log.action === 'suspend_user' || log.action === 'hide_listing'
                                     ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-                                    : log.action === 'lock_claims'
+                                    : log.action === 'lock_claims' || log.action === 'change_role'
                                     ? 'bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300'
                                     : log.action === 'warn_user'
                                     ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
                                     : 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
                                 }`}
                               >
-                                {log.action.replace('_', ' ')}
+                                {log.action.replace(/_/g, ' ')}
                               </span>
                             </td>
                             <td className="p-3.5 font-mono text-slate-600 dark:text-slate-400 text-[11px]">
@@ -781,93 +1134,6 @@ export const AdminPage: React.FC = () => {
                   Open Full Interactive Heatmap
                 </Link>
               </div>
-            </div>
-          )}
-
-          {/* TAB: AUDIT TRAIL */}
-          {activeTab === 'audit' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <Shield className="w-4 h-4 text-emerald-600" />
-                    Immutable Administrative Audit Trail
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Protected by PostgreSQL Row Level Security with append-only policies (updates and deletes strictly blocked).
-                  </p>
-                </div>
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                  {auditLogs.length} Records Logged
-                </span>
-              </div>
-
-              {auditLogs.length === 0 ? (
-                <EmptyState
-                  title="Audit trail is empty"
-                  description="Administrative actions (warnings, locks, suspensions, dismissals) will appear here."
-                />
-              ) : (
-                <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 overflow-hidden shadow-xs">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-700 text-slate-500 uppercase tracking-wider font-semibold">
-                        <tr>
-                          <th className="p-3.5">Timestamp</th>
-                          <th className="p-3.5">Admin</th>
-                          <th className="p-3.5">Action</th>
-                          <th className="p-3.5">Target</th>
-                          <th className="p-3.5">Reason & Details</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
-                        {auditLogs.map((log) => (
-                          <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-700/20">
-                            <td className="p-3.5 text-slate-500 whitespace-nowrap">
-                              <span className="font-bold text-slate-800 dark:text-slate-200 block">
-                                {formatRelativeTime(log.created_at)}
-                              </span>
-                              <span className="text-[10px] text-slate-400 block">{formatDate(log.created_at)}</span>
-                            </td>
-                            <td className="p-3.5">
-                              <span className="font-bold text-slate-900 dark:text-white block">
-                                {log.admin?.full_name || log.admin?.email || 'Admin'}
-                              </span>
-                              <span className="text-[10px] text-slate-400 font-mono">{log.admin_id.substring(0, 8)}...</span>
-                            </td>
-                            <td className="p-3.5">
-                              <span
-                                className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
-                                  log.action === 'suspend_user'
-                                    ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-                                    : log.action === 'lock_claims'
-                                    ? 'bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300'
-                                    : log.action === 'warn_user'
-                                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                                    : 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                                }`}
-                              >
-                                {log.action.replace('_', ' ')}
-                              </span>
-                            </td>
-                            <td className="p-3.5 font-mono text-slate-600 dark:text-slate-400 text-[11px]">
-                              {log.target_user_id ? `User: ${log.target_user_id.substring(0, 8)}...` : log.target_item_id ? `Item: ${log.target_item_id.substring(0, 8)}...` : '—'}
-                            </td>
-                            <td className="p-3.5 text-slate-700 dark:text-slate-300 max-w-xs">
-                              <p className="font-medium">{log.reason}</p>
-                              {log.metadata?.duration_hours && (
-                                <span className="text-[10px] text-orange-600 dark:text-orange-400 block mt-0.5">
-                                  Duration: {log.metadata.duration_hours} hours
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
             </div>
           )}
         </div>

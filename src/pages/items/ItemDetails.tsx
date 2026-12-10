@@ -44,6 +44,9 @@ import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { CategoryIcon } from '@/lib/categoryIcons';
 import { ShareButton } from '@/components/common/ShareButton';
 import { ReturnTimeline } from '@/components/items/ReturnTimeline';
+import { LostChecklistCard } from '@/components/items/LostChecklistCard';
+import { SightingsTipsSection } from '@/components/items/SightingsTipsSection';
+import { sanitizePublicSmartFields } from '@/lib/smartFields';
 import { triggerCelebrationConfetti } from '@/lib/confetti';
 import { apiFetchJson, apiUrl, parseJsonSafely } from '@/lib/api';
 
@@ -60,7 +63,7 @@ export const ItemDetailsPage: React.FC = () => {
   const [isSaved, setIsSaved] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [isGeneratingPoster, setIsGeneratingPoster] = useState(false);
-  const { t } = useTranslation(['item', 'claims', 'common', 'errors']);
+  const { t } = useTranslation(['item', 'claims', 'common', 'errors', 'report']);
 
   const handleDownloadPoster = async () => {
     if (!item) return;
@@ -825,6 +828,14 @@ export const ItemDetailsPage: React.FC = () => {
       {/* Return Progress Timeline Tracker */}
       <ReturnTimeline item={item} claim={userClaim} className="mb-2" />
 
+      {/* Category-Specific "What to do next" Checklist (Owner only, Lost reports) */}
+      {isOwner && item.type === 'lost' && (
+        <LostChecklistCard
+          item={item}
+          justSubmitted={searchParams.get('submitted') === '1'}
+        />
+      )}
+
       {/* Main Grid: Gallery on left, Details on right */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
         {/* Gallery Column */}
@@ -1285,6 +1296,9 @@ export const ItemDetailsPage: React.FC = () => {
             )}
           </div>
 
+          {/* Private "I may have seen this" Sighting Tips (Lost items only) */}
+          <SightingsTipsSection item={item} isOwner={isOwner} />
+
           {/* Item Community Reviews List */}
           {reviews.length > 0 && (
             <div className="p-4 rounded-2xl bg-amber-50/50 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/60 space-y-3">
@@ -1386,6 +1400,17 @@ export const ItemDetailsPage: React.FC = () => {
                   <span className="font-semibold text-slate-800 dark:text-slate-200">{item.attributes.model}</span>
                 </div>
               )}
+              {Object.entries(sanitizePublicSmartFields(item.smart_fields)).map(([key, val]) => {
+                if (['brand', 'color', 'model'].includes(key) && item.attributes?.[key]) return null;
+                return (
+                  <div key={key} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/60">
+                    <span className="text-slate-400 block text-[10px] uppercase">
+                      {t(`report:smart_fields.labels.${key}`, key.replace(/_/g, ' '))}
+                    </span>
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">{val}</span>
+                  </div>
+                );
+              })}
               <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/60">
                 <span className="text-slate-400 block text-[10px] uppercase">Status</span>
                 <span className="font-semibold text-slate-800 dark:text-slate-200 capitalize">{item.status.replace('_', ' ')}</span>

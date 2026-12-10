@@ -132,9 +132,13 @@ export const LanguageSwitcher: React.FC<LanguageSwitcherProps> = ({
             : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 border border-transparent hover:border-slate-200 dark:hover:border-slate-700'
         }`}
       >
-        <Globe className="w-3.5 h-3.5 text-blue-600 dark:text-teal-400 stroke-[2.2]" />
+        <Globe className="w-3.5 h-3.5 text-blue-600 dark:text-teal-400 stroke-[2.2] shrink-0" />
         {showLabel && (
-          <span className="font-semibold tracking-wide">
+          <span
+            className={`font-semibold tracking-wide ${
+              variant === 'navbar' ? 'hidden xl:inline' : ''
+            }`}
+          >
             {LANGUAGE_METADATA[currentLanguage]?.nativeName || 'English'}
           </span>
         )}

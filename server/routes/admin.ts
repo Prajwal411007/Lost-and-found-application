@@ -2,14 +2,40 @@ import { Router, Response } from 'express';
 import * as z from 'zod';
 import { supabaseAdmin, isServerSupabaseConfigured } from '../config/supabase.js';
 import { requireAuth, AuthenticatedRequest } from '../middleware/auth.js';
-import { requireAdmin } from '../middleware/admin.js';
+import { requireAdmin, requireModerator } from '../middleware/admin.js';
 import { validateBody } from '../middleware/validate.js';
 import { sendNotification } from '../services/notificationService.js';
+import { invalidateBlockedTermsCache, isSafeRegexPattern } from '../services/abuseFilter.js';
+import { publicCache } from '../utils/cache.js';
 
 export const adminRouter = Router();
 
-// Apply auth + admin checks to all routes
-adminRouter.use(requireAuth, requireAdmin);
+// Apply auth + staff checks across admin router; sensitive routes add requireAdmin below
+adminRouter.use(requireAuth, requireModerator);
+
+async function recordAuditLog(params: {
+  adminId: string;
+  action: string;
+  reason: string;
+  targetUserId?: string | null;
+  targetItemId?: string | null;
+  targetClaimId?: string | null;
+  metadata?: Record<string, any>;
+}) {
+  try {
+    await supabaseAdmin.from('admin_audit_logs').insert({
+      admin_id: params.adminId,
+      action: params.action,
+      target_user_id: params.targetUserId || null,
+      target_item_id: params.targetItemId || null,
+      target_claim_id: params.targetClaimId || null,
+      reason: params.reason,
+      metadata: params.metadata || {},
+    });
+  } catch {
+    // Non-blocking fallback when schema or mock excludes auxiliary audit table
+  }
+}
 
 // GET /api/admin/overview - Platform Analytics & Metrics
 adminRouter.get('/overview', async (req: AuthenticatedRequest, res: Response) => {
@@ -89,16 +115,17 @@ adminRouter.get('/reports', async (req: AuthenticatedRequest, res: Response) => 
 const updateReportSchema = z.object({
   status: z.enum(['pending', 'reviewed', 'actioned', 'dismissed']),
   admin_notes: z.string().optional(),
+  reason: z.string().optional(),
 });
 
-// PATCH /api/admin/reports/:id - Update report status
+// PATCH /api/admin/reports/:id - Update report status & log resolution
 adminRouter.patch(
   '/reports/:id',
   validateBody(updateReportSchema),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { id } = req.params;
-      const { status, admin_notes } = req.body;
+      const { status, admin_notes, reason } = req.body;
 
       const { data, error } = await supabaseAdmin
         .from('abuse_reports')
@@ -111,6 +138,16 @@ adminRouter.patch(
         .single();
 
       if (error) throw error;
+
+      await recordAuditLog({
+        adminId: req.user!.id,
+        action: 'resolve_report',
+        targetUserId: data?.reported_user_id || null,
+        targetItemId: data?.reported_item_id || null,
+        reason: reason || admin_notes || `Updated abuse report status to ${status}`,
+        metadata: { report_id: id, status },
+      });
+
       res.json({ report: data });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to update report' });
@@ -120,16 +157,17 @@ adminRouter.patch(
 
 const banUserSchema = z.object({
   is_banned: z.boolean(),
+  reason: z.string().min(2).optional(),
 });
 
-// PATCH /api/admin/users/:id/ban - Ban or unban user
+// PATCH /api/admin/users/:id/ban - Ban or unban user & log action
 adminRouter.patch(
   '/users/:id/ban',
   validateBody(banUserSchema),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const { id } = req.params;
-      const { is_banned } = req.body;
+      const { is_banned, reason } = req.body;
 
       const { data, error } = await supabaseAdmin
         .from('profiles')
@@ -139,6 +177,15 @@ adminRouter.patch(
         .single();
 
       if (error) throw error;
+
+      await recordAuditLog({
+        adminId: req.user!.id,
+        action: is_banned ? 'suspend_user' : 'unsuspend_user',
+        targetUserId: id,
+        reason: reason || (is_banned ? 'User account suspended by moderator' : 'User account reinstated by moderator'),
+        metadata: { is_banned },
+      });
+
       res.json({ profile: data, message: is_banned ? 'User banned' : 'User unbanned' });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to update ban status' });
@@ -146,12 +193,143 @@ adminRouter.patch(
   }
 );
 
-// DELETE /api/admin/items/:id - Moderation deletion
+const changeRoleSchema = z.object({
+  role: z.enum(['user', 'moderator', 'org_staff', 'admin']),
+  reason: z.string().min(3),
+});
+
+// PATCH /api/admin/users/:id/role - Admin-only role change with immutable audit logging
+adminRouter.patch(
+  '/users/:id/role',
+  requireAdmin,
+  validateBody(changeRoleSchema),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const { role, reason } = req.body;
+
+      if (id === req.user!.id && role !== 'admin') {
+        return res.status(400).json({ error: 'Administrators cannot demote their own active role.' });
+      }
+
+      const { data: current } = await supabaseAdmin
+        .from('profiles')
+        .select('role')
+        .eq('id', id)
+        .single();
+
+      const { data, error } = await supabaseAdmin
+        .from('profiles')
+        .update({ role, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      await recordAuditLog({
+        adminId: req.user!.id,
+        action: 'change_role',
+        targetUserId: id,
+        reason,
+        metadata: { previous_role: current?.role || null, next_role: role },
+      });
+
+      res.json({ profile: data, message: `User role updated to ${role}` });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Failed to update user role' });
+    }
+  }
+);
+
+// GET /api/admin/items - List recent items (including hidden/flagged) for moderation management
+adminRouter.get('/items', async (_req: AuthenticatedRequest, res: Response) => {
+  if (!isServerSupabaseConfigured) {
+    return res.json({ items: [] });
+  }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('items')
+      .select('id, title, type, status, is_hidden, moderation_flagged, moderation_flag_reason, created_at, user_id, location_city')
+      .order('created_at', { ascending: false })
+      .limit(100);
+
+    if (error) {
+      const fallback = await supabaseAdmin
+        .from('items')
+        .select('id, title, type, status, is_hidden, created_at, user_id, location_city')
+        .order('created_at', { ascending: false })
+        .limit(100);
+      return res.json({ items: fallback.data || [] });
+    }
+    res.json({ items: data || [] });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to load items' });
+  }
+});
+
+const itemVisibilitySchema = z.object({
+  is_hidden: z.boolean(),
+  reason: z.string().min(3),
+});
+
+// PATCH /api/admin/items/:id/visibility - Hide or unhide a listing and record immutable audit log
+adminRouter.patch(
+  '/items/:id/visibility',
+  validateBody(itemVisibilitySchema),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { id } = req.params;
+      const { is_hidden, reason } = req.body;
+
+      const { data: item, error } = await supabaseAdmin
+        .from('items')
+        .update({ is_hidden, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      publicCache.invalidatePrefix('items:');
+      publicCache.invalidatePrefix('stats:');
+
+      await recordAuditLog({
+        adminId: req.user!.id,
+        action: is_hidden ? 'hide_listing' : 'unhide_listing',
+        targetItemId: id,
+        targetUserId: item?.user_id || null,
+        reason,
+        metadata: { is_hidden },
+      });
+
+      res.json({ item, message: is_hidden ? 'Listing hidden' : 'Listing restored' });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Failed to update listing visibility' });
+    }
+  }
+);
+
+// DELETE /api/admin/items/:id - Moderation deletion with audit log
 adminRouter.delete('/items/:id', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const { id } = req.params;
+    const reason = (req.body?.reason || req.query?.reason || 'Listing deleted by moderator') as string;
+    const { data: existing } = await supabaseAdmin.from('items').select('user_id').eq('id', id).maybeSingle();
     const { error } = await supabaseAdmin.from('items').delete().eq('id', id);
     if (error) throw error;
+
+    publicCache.invalidatePrefix('items:');
+    publicCache.invalidatePrefix('stats:');
+
+    await recordAuditLog({
+      adminId: req.user!.id,
+      action: 'delete_item',
+      targetItemId: id,
+      targetUserId: existing?.user_id || null,
+      reason,
+    });
+
     res.json({ success: true, message: 'Listing removed by administrator' });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to remove listing' });
@@ -219,7 +397,7 @@ adminRouter.patch(
 
 // POST /api/admin/actions - Execute moderator action and record into immutable audit log
 const executeAdminActionSchema = z.object({
-  action: z.enum(['dismiss_flag', 'warn_user', 'lock_claims', 'suspend_user', 'resolve_dispute']),
+  action: z.enum(['dismiss_flag', 'warn_user', 'lock_claims', 'suspend_user', 'resolve_dispute', 'hide_listing', 'resolve_report']),
   target_user_id: z.string().uuid().optional().nullable(),
   target_item_id: z.string().uuid().optional().nullable(),
   target_claim_id: z.string().uuid().optional().nullable(),
@@ -280,6 +458,17 @@ adminRouter.post(
           .from('claims')
           .update({ is_disputed: false, status: 'resolved', resolved_at: new Date().toISOString() })
           .eq('id', target_claim_id);
+      } else if (action === 'hide_listing' && target_item_id) {
+        await supabaseAdmin
+          .from('items')
+          .update({ is_hidden: true, updated_at: new Date().toISOString() })
+          .eq('id', target_item_id);
+        publicCache.invalidatePrefix('items:');
+      } else if (action === 'resolve_report' && metadata?.report_id) {
+        await supabaseAdmin
+          .from('abuse_reports')
+          .update({ status: 'actioned', admin_notes: reason })
+          .eq('id', metadata.report_id);
       }
 
       // 2. Insert into immutable audit log
@@ -313,8 +502,8 @@ adminRouter.post(
   }
 );
 
-// GET /api/admin/audit-logs - View immutable audit trail
-adminRouter.get('/audit-logs', async (req: AuthenticatedRequest, res: Response) => {
+// GET /api/admin/audit-logs - View immutable audit trail (Strictly Admin-only)
+adminRouter.get('/audit-logs', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   if (!isServerSupabaseConfigured) {
     return res.json({ logs: [] });
   }
@@ -324,7 +513,7 @@ adminRouter.get('/audit-logs', async (req: AuthenticatedRequest, res: Response) 
       .from('admin_audit_logs')
       .select('*, admin:profiles!admin_audit_logs_admin_id_fkey(id, full_name, email)')
       .order('created_at', { ascending: false })
-      .limit(100);
+      .limit(150);
 
     if (error) {
       return res.json({ logs: [] });
@@ -333,6 +522,103 @@ adminRouter.get('/audit-logs', async (req: AuthenticatedRequest, res: Response) 
     res.json({ logs: logs || [] });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to fetch audit logs' });
+  }
+});
+
+// Configurable Multilingual Abuse Filters (Admin-only)
+const createBlockedTermSchema = z.object({
+  term: z.string().trim().min(2).max(120),
+  language: z.enum(['en', 'kn', 'hi', 'all']).default('en'),
+  is_regex: z.boolean().default(false),
+  severity: z.enum(['low', 'medium', 'high']).default('medium'),
+  notes: z.string().max(240).optional(),
+});
+
+adminRouter.get('/blocked-terms', requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+  if (!isServerSupabaseConfigured) {
+    return res.json({ terms: [] });
+  }
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('blocked_terms')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      return res.json({ terms: [] });
+    }
+    res.json({ terms: data || [] });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to fetch blocked terms' });
+  }
+});
+
+adminRouter.post(
+  '/blocked-terms',
+  requireAdmin,
+  validateBody(createBlockedTermSchema),
+  async (req: AuthenticatedRequest, res: Response) => {
+    if (!isServerSupabaseConfigured) {
+      return res.status(503).json({ error: 'Supabase service unconfigured' });
+    }
+    try {
+      const { term, language, is_regex, severity, notes } = req.body;
+      if (is_regex && !isSafeRegexPattern(term)) {
+        return res.status(400).json({ error: 'Invalid or unsafe regular expression pattern.' });
+      }
+
+      const { data, error } = await supabaseAdmin
+        .from('blocked_terms')
+        .insert({
+          term,
+          language,
+          is_regex,
+          severity,
+          notes: notes || null,
+          created_by: req.user!.id,
+        })
+        .select()
+        .single();
+
+      if (error) throw error;
+      invalidateBlockedTermsCache();
+
+      await recordAuditLog({
+        adminId: req.user!.id,
+        action: 'add_blocked_term',
+        reason: `Added ${language} abuse filter (${severity}): ${term}`,
+        metadata: { term_id: data?.id, language, is_regex, severity },
+      });
+
+      res.status(201).json({ term: data });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Failed to create blocked term' });
+    }
+  }
+);
+
+adminRouter.delete('/blocked-terms/:id', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  if (!isServerSupabaseConfigured) {
+    return res.status(503).json({ error: 'Supabase service unconfigured' });
+  }
+  try {
+    const { id } = req.params;
+    const { data: existing } = await supabaseAdmin.from('blocked_terms').select('term, language').eq('id', id).maybeSingle();
+    const { error } = await supabaseAdmin.from('blocked_terms').delete().eq('id', id);
+    if (error) throw error;
+
+    invalidateBlockedTermsCache();
+
+    await recordAuditLog({
+      adminId: req.user!.id,
+      action: 'remove_blocked_term',
+      reason: `Removed abuse filter: ${existing?.term || id}`,
+      metadata: { term_id: id, language: existing?.language || null },
+    });
+
+    res.json({ success: true });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to delete blocked term' });
   }
 });
 

@@ -5,6 +5,8 @@ import { apiLimiter } from './middleware/rateLimiter.js';
 import { errorHandler } from './middleware/errorHandler.js';
 
 // Routers
+import { checklistRouter } from './routes/checklist.js';
+import { tipsRouter } from './routes/tips.js';
 import { itemsRouter } from './routes/items.js';
 import { matchesRouter } from './routes/matches.js';
 import { claimsRouter } from './routes/claims.js';
@@ -18,6 +20,8 @@ import { organizationsRouter } from './routes/organizations.js';
 import { reviewsRouter } from './routes/reviews.js';
 import { visionRouter } from './routes/vision.js';
 import { communityRouter } from './routes/community.js';
+import { draftsRouter } from './routes/drafts.js';
+import { privacyRouter } from './routes/privacy.js';
 import { metaRouter, handleItemRouteCrawler } from './routes/meta.js';
 import { getServerEnvStatus, loadProjectEnv } from './config/env.js';
 
@@ -94,6 +98,8 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Mount Routes
+app.use('/api/items', checklistRouter);
+app.use('/api/items', tipsRouter);
 app.use('/api/items', itemsRouter);
 app.use('/api/matches', matchesRouter);
 app.use('/api/claims', claimsRouter);
@@ -107,6 +113,8 @@ app.use('/api/organizations', organizationsRouter);
 app.use('/api/reviews', reviewsRouter);
 app.use('/api/vision', visionRouter);
 app.use('/api/community', communityRouter);
+app.use('/api/drafts', draftsRouter);
+app.use('/api/privacy', privacyRouter);
 
 // Open Graph & Social Share Preview Cards
 app.get('/items/:id', handleItemRouteCrawler);

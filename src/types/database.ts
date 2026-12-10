@@ -74,6 +74,13 @@ export interface Profile {
   phone: string | null;
   contact_preference: 'in_app' | 'email' | 'phone';
   preferred_language?: 'en' | 'kn' | 'hi' | null;
+  profile_visibility?: 'community' | 'private';
+  accessibility_prefs?: {
+    textScale: 'normal' | 'large' | 'xlarge';
+    highContrast: boolean;
+    reducedMotion: boolean;
+    dyslexiaFont: boolean;
+  } | null;
   leaderboard_opt_in?: boolean;
   weekly_digest_enabled?: boolean;
   quiet_hours_enabled?: boolean;
@@ -124,6 +131,7 @@ export interface Item {
   primary_image_url: string | null;
   image_phash?: string | null;
   attributes: ItemAttributes;
+  smart_fields?: Record<string, string> | null;
   campus_place_id: string | null;
   campus_building_id: string | null;
   organization_id?: string | null;

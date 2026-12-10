@@ -131,3 +131,51 @@
 .dark ::-webkit-scrollbar-thumb:hover {
   background: #334155;
 }
+
+/* Accessibility Settings (Feature 7) */
+html.a11y-text-large {
+  font-size: 112.5%;
+}
+
+html.a11y-text-xlarge {
+  font-size: 125%;
+}
+
+html.a11y-dyslexia-font body {
+  font-family: 'OpenDyslexic', 'Lexend', 'Comic Sans MS', 'Verdana', 'Noto Sans Kannada', 'Noto Sans Devanagari', sans-serif !important;
+  letter-spacing: 0.03em;
+  word-spacing: 0.08em;
+  line-height: 1.7;
+}
+
+html.a11y-reduced-motion *,
+html.a11y-reduced-motion *::before,
+html.a11y-reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+html.a11y-high-contrast body {
+  background-color: #ffffff !important;
+  color: #020617 !important;
+}
+
+html.a11y-high-contrast.dark body {
+  background-color: #000000 !important;
+  color: #ffffff !important;
+}
+
+html.a11y-high-contrast a,
+html.a11y-high-contrast button,
+html.a11y-high-contrast input,
+html.a11y-high-contrast select,
+html.a11y-high-contrast textarea {
+  border-color: currentColor;
+}
+
+html.a11y-high-contrast :focus-visible {
+  outline: 3px solid #0d9488 !important;
+  outline-offset: 2px !important;
+}

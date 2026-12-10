@@ -20,7 +20,8 @@
     "theme_light": "Light Mode",
     "theme_dark": "Dark Mode",
     "language": "Language",
-    "insights": "Insights"
+    "insights": "Insights",
+    "privacy_centre": "Privacy Centre"
   },
   "actions": {
     "search": "Search",
@@ -45,7 +46,8 @@
     "loading": "Loading...",
     "print": "Print",
     "confirm": "Confirm",
-    "sensitive_data_warning": "This looks like a private number. We will hide it."
+    "sensitive_data_warning": "This looks like a private number. We will hide it.",
+    "privacy_centre_blurb": "Download your JSON data, manage active devices, or delete your account safely."
   },
   "status": {
     "open": "Open",
@@ -118,5 +120,18 @@
     "no_data": "No hotspot records found yet. Reports will appear here as items are logged.",
     "hours": "hours",
     "days": "days"
+  },
+  "accessibility": {
+    "open_panel": "Accessibility settings",
+    "title": "Accessibility Settings",
+    "text_size_label": "Text Size",
+    "text_normal": "Default",
+    "text_large": "Large",
+    "text_xlarge": "Extra Large",
+    "high_contrast": "High-contrast mode",
+    "reduced_motion": "Reduce motion & animations",
+    "dyslexia_font": "Dyslexia-friendly font",
+    "saved_note": "Saved automatically",
+    "reset": "Reset defaults"
   }
 }

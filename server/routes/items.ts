@@ -10,6 +10,8 @@ import { redactSensitiveData } from '../services/redaction.js';
 import { findSimilarOpenItems, checkUserFraudRules } from '../services/fraudDetection.js';
 import { computePerceptualHash } from '../services/matching/imageHash.js';
 import { publicCache, sendPublicCachedJson } from '../utils/cache.js';
+import { sanitizePublicItemRecord, sanitizePublicSmartFields } from '../services/smartFields.js';
+import { screenListingForAbuse } from '../services/abuseFilter.js';
 
 export const itemsRouter = Router();
 
@@ -210,7 +212,7 @@ itemsRouter.get(
           }
 
           return {
-            items: data || [],
+            items: (data || []).map((row: any) => sanitizePublicItemRecord(row)),
             total: count || 0,
             page: pageNum,
             pageSize,
@@ -267,7 +269,7 @@ itemsRouter.get('/:id', optionalAuth, async (req: AuthenticatedRequest, res: Res
       .order('order_index');
 
     res.json({
-      item,
+      item: sanitizePublicItemRecord(item),
       images: images || [],
     });
   } catch (err: any) {
@@ -289,6 +291,7 @@ const createItemSchema = z.object({
   longitude: z.number().nullable().optional(),
   primary_image_url: z.string().url().nullable().optional(),
   attributes: z.record(z.any()).optional(),
+  smart_fields: z.record(z.any()).optional(),
   images: z.array(z.string().url()).optional(),
   private_details: z
     .array(
@@ -317,8 +320,20 @@ itemsRouter.post(
       const imagePhash = itemData.primary_image_url ? computePerceptualHash(itemData.primary_image_url) : null;
       const normalizedTokens = extractNormalizedTokens(`${safeTitle} ${safeDescription}`);
 
+      const safeSmartFields = itemData.smart_fields
+        ? sanitizePublicSmartFields(
+            Object.fromEntries(
+              Object.entries(itemData.smart_fields).map(([k, v]) => [
+                k,
+                v === null || v === undefined ? v : redactSensitiveData(String(v)),
+              ])
+            )
+          )
+        : undefined;
+
       const baseInsert = {
         ...itemData,
+        ...(safeSmartFields ? { smart_fields: safeSmartFields } : {}),
         title: safeTitle,
         description: safeDescription,
         image_phash: imagePhash,
@@ -362,9 +377,9 @@ itemsRouter.post(
         await supabaseAdmin.from('item_images').insert(imageRows);
       }
 
-      // Insert hidden private proof details if found item
-      if (itemData.type === 'found' && private_details && Array.isArray(private_details) && createdItem) {
-        const detailRows = private_details.slice(0, 3).map((d: any) => ({
+      // Insert hidden private proof details (supports found proof secrets & private smart fields such as serial/IMEI)
+      if (private_details && Array.isArray(private_details) && createdItem) {
+        const detailRows = private_details.slice(0, 6).map((d: any) => ({
           item_id: createdItem.id,
           detail_type: d.detail_type || 'custom',
           detail_label: d.detail_label || 'Proof Detail',
@@ -387,7 +402,15 @@ itemsRouter.post(
         console.warn('Fraud check notice on item creation:', err);
       });
 
-      res.status(201).json({ item: createdItem });
+      // Non-destructive blocked-terms screening (flags for moderation review rather than deleting)
+      const abuseScreen = await screenListingForAbuse({
+        itemId: createdItem.id,
+        userId,
+        title: safeTitle,
+        description: safeDescription,
+      });
+
+      res.status(201).json({ item: createdItem, moderationFlagged: abuseScreen.flagged });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to create item' });
     }
@@ -407,6 +430,7 @@ const updateItemSchema = z.object({
   longitude: z.number().nullable().optional(),
   primary_image_url: z.string().url().nullable().optional(),
   attributes: z.record(z.any()).optional(),
+  smart_fields: z.record(z.any()).optional(),
   status: z.enum(['open', 'pending_claim', 'returned', 'closed']).optional(),
 });
 
@@ -443,6 +467,9 @@ itemsRouter.patch(
       const updates: Record<string, any> = { ...req.body };
       if (updates.title) updates.title = redactSensitiveData(updates.title);
       if (updates.description) updates.description = redactSensitiveData(updates.description);
+      if (updates.smart_fields) {
+        updates.smart_fields = sanitizePublicSmartFields(updates.smart_fields);
+      }
       if (updates.primary_image_url !== undefined) {
         updates.image_phash = updates.primary_image_url
           ? computePerceptualHash(updates.primary_image_url)
@@ -499,12 +526,55 @@ itemsRouter.patch(
         enqueueMatchJob(id, 'item_updated');
       }
 
+      if (updatedItem) {
+        await screenListingForAbuse({
+          itemId: id,
+          userId,
+          title: updatedItem.title || '',
+          description: updatedItem.description || '',
+        });
+      }
+
       res.json({ item: updatedItem, matchingEnqueued: relevantChanged });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Failed to update item' });
     }
   }
 );
+
+// POST /api/items/:id/screen - Trigger non-destructive abuse-filter screening on owner listing
+itemsRouter.post('/:id/screen', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  if (!isServerSupabaseConfigured) {
+    return res.json({ flagged: false });
+  }
+  try {
+    const { id } = req.params;
+    const userId = req.user!.id;
+    const { data: item } = await supabaseAdmin
+      .from('items')
+      .select('id, user_id, title, description')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (!item) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
+    if (item.user_id !== userId) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
+
+    const result = await screenListingForAbuse({
+      itemId: item.id,
+      userId,
+      title: item.title || '',
+      description: item.description || '',
+    });
+
+    return res.json({ flagged: result.flagged });
+  } catch {
+    return res.json({ flagged: false });
+  }
+});
 
 // GET /api/items/:id/private-details - Fetch finder's hidden proof details (Finder/Admin only)
 itemsRouter.get('/:id/private-details', requireAuth, async (req: AuthenticatedRequest, res: Response) => {

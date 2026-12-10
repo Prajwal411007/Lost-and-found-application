@@ -7,7 +7,8 @@
     "users": "User Directory",
     "reports": "Flagged Reports",
     "insights": "Insights & Hotspots",
-    "audit_trail": "Audit Trail ({{count}})"
+    "audit_trail": "Audit Trail ({{count}})",
+    "filters": "Abuse Filters ({{count}})"
   },
   "stats": {
     "total_users": "Registered Users",
@@ -16,10 +17,15 @@
     "resolved_items": "Returned Items"
   },
   "actions": {
-    "ban_user": "Ban User",
-    "unban_user": "Unban User",
+    "ban_user": "Suspend User",
+    "unban_user": "Reinstate User",
     "delete_item": "Remove Item",
-    "dismiss_report": "Dismiss Flag"
+    "hide_item": "Hide Listing",
+    "unhide_item": "Restore Listing",
+    "resolve_report": "Resolve Report",
+    "dismiss_report": "Dismiss Flag",
+    "change_role": "Change Role",
+    "reason_prompt": "Enter moderation reason for audit log (minimum 3 characters):"
   },
   "desks": {
     "title": "Drop-off Desks & Organizations",
@@ -30,7 +36,29 @@
   },
   "audit": {
     "title": "Immutable Administrative Audit Trail",
-    "subtitle": "Protected by PostgreSQL Row Level Security with append-only policies.",
-    "records_logged": "{{count}} Records Logged"
+    "subtitle": "Append-only action history (who, what, when, and why), visible strictly to administrators.",
+    "records_logged": "{{count}} Records Logged",
+    "empty_title": "Audit trail is empty",
+    "empty_desc": "Administrative and moderator actions (hiding listings, suspensions, role changes, resolutions) will appear here."
+  },
+  "filters": {
+    "title": "Multilingual Abuse & Spam Filters",
+    "subtitle": "Matches in English, Kannada, or Hindi flag listings and messages for moderator review instead of silently deleting them.",
+    "term_label": "Blocked word or pattern",
+    "term_placeholder": "Enter word, phrase, or regex pattern...",
+    "language_label": "Language",
+    "severity_label": "Severity",
+    "regex_label": "Regular expression pattern",
+    "notes_label": "Moderator notes (optional)",
+    "add_btn": "Add Filter Rule",
+    "remove_btn": "Remove",
+    "empty": "No blocked terms configured yet.",
+    "invalid_term": "Please enter at least 2 characters."
+  },
+  "items_mod": {
+    "title": "Listings Moderation & Visibility",
+    "flagged_badge": "Abuse Filter Flagged",
+    "hidden_badge": "Hidden",
+    "visible_badge": "Visible"
   }
 }

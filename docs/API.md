@@ -465,4 +465,36 @@ Updates the user's quiet hours and digest preferences in their profile:
 }
 ```
 
+---
+
+## 10. Safety, Privacy, Accessibility & Governance Endpoints (Migrations 015–021)
+
+### Checklists, Private Sighting Tips & Screening
+- **`GET /api/items/:id/checklist`** & **`PUT /api/items/:id/checklist`** (Owner only): Load and save category-specific lost-item recovery steps (`completed_steps`) and user-supplied `official_links`.
+- **`GET /api/items/:id/tips`** (Report owner sees all tips; tip senders see only their own): Retrieve private sighting tips.
+- **`POST /api/items/:id/tips`** (Authenticated, rate-limited): Submit a private `"I may have seen this"` sighting tip with optional photo and approximate place.
+- **`PATCH /api/items/tips/:tipId/status`** (Report owner): Mark a tip as `'helpful'` or `'dismissed'`.
+- **`POST /api/items/tips/:tipId/report`** (Authenticated): Report an abusive sighting tip to moderators.
+- **`POST /api/items/:id/screen`** (Owner): Non-destructively screen a listing against active multilingual abuse filters.
+
+### Server-Side Draft Autosave
+- **`GET /api/drafts`** (Authenticated, `Cache-Control: no-store`): Retrieve active drafts for the caller (purges expired drafts older than 30 days automatically).
+- **`PUT /api/drafts/:reportType`** (`'lost' | 'found'`, Authenticated): Upsert current draft form payload with sensitive-number redaction applied.
+- **`DELETE /api/drafts/:reportType`** (Authenticated): Discard saved draft.
+
+### Privacy Centre & Accessibility
+- **`GET /api/privacy/export`** (Authenticated, rate-limited, `Cache-Control: no-store`): Download complete portable JSON archive of caller's data.
+- **`GET /api/privacy/sessions`** & **`POST /api/privacy/sessions/sign-out-others`** (Authenticated): View tracked active devices and revoke all other sessions.
+- **`PATCH /api/privacy/preferences`** (Authenticated): Update `profile_visibility` (`'community' | 'private'`), `leaderboard_opt_in`, `weekly_digest_enabled`, and per-channel notification toggles.
+- **`POST /api/privacy/delete-account`** (Authenticated, requires `{ "confirmation": "DELETE MY ACCOUNT" }`): Blocks deletion (`409 ACTIVE_CLAIM_OR_HANDOVER_IN_PROGRESS`) if any claim/handover is active; otherwise anonymises chat messages and closed claim records before deleting the auth account.
+- **`PATCH /api/privacy/accessibility`** (Authenticated): Persist `textScale` (`'normal' | 'large' | 'xlarge'`), `highContrast`, `reducedMotion`, and `dyslexiaFont` to `profiles.accessibility_prefs`.
+
+### Enhanced Admin Moderation, Audit Log & Abuse Filters
+- **`GET /api/admin/items`** (Moderator/Admin): List recent listings with visibility and abuse-filter flags.
+- **`PATCH /api/admin/items/:id/visibility`** (Moderator/Admin): Hide or restore a listing (`{ "is_hidden": true, "reason": "..." }`) and record an append-only audit log entry.
+- **`PATCH /api/admin/users/:id/role`** (Admin only): Change a user's role (`'user' | 'org_staff' | 'moderator' | 'admin'`) with required audit reason.
+- **`GET /api/admin/audit-logs`** (Admin only): View immutable append-only audit logs (`who, what, when, why`). Moderators receive `403`.
+- **`GET /api/admin/blocked-terms`**, **`POST /api/admin/blocked-terms`**, **`DELETE /api/admin/blocked-terms/:id`** (Admin only): Configure multilingual (`en`, `kn`, `hi`, `all`) word or regex patterns that flag listings and messages for review instead of silently deleting them.
+
+
 

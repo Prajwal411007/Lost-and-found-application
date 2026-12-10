@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from '@/contexts/AuthContext';
+import { AccessibilityProvider } from '@/contexts/AccessibilityContext';
 import { LocationProvider } from '@/contexts/LocationContext';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { Navbar } from '@/components/common/Navbar';
@@ -40,6 +41,7 @@ const CampusPage = lazy(() => import('@/pages/campus/Campus').then(m => ({ defau
 const MyItemsPage = lazy(() => import('@/pages/items/MyItems').then(m => ({ default: m.MyItemsPage })));
 const PublicTagPage = lazy(() => import('@/pages/items/PublicTag').then(m => ({ default: m.PublicTagPage })));
 const InsightsPage = lazy(() => import('@/pages/info/Insights').then(m => ({ default: m.InsightsPage })));
+const PrivacyCentrePage = lazy(() => import('@/pages/auth/PrivacyCentre').then(m => ({ default: m.PrivacyCentrePage })));
 const ClaimsWalkthroughDemo = lazy(() => import('@/pages/demo/ClaimsWalkthroughDemo').then(m => ({ default: m.ClaimsWalkthroughDemo })));
 
 const queryClient = new QueryClient({
@@ -64,6 +66,7 @@ export const App: React.FC = () => {
     <QueryClientProvider client={queryClient}>
       <ThemeProvider>
         <AuthProvider>
+          <AccessibilityProvider>
           <LocationProvider>
             <BrowserRouter>
               <LocationPermissionDialog />
@@ -163,6 +166,14 @@ export const App: React.FC = () => {
                           </ProtectedRoute>
                         }
                       />
+                      <Route
+                        path="/privacy-centre"
+                        element={
+                          <ProtectedRoute>
+                            <PrivacyCentrePage />
+                          </ProtectedRoute>
+                        }
+                      />
 
                       {/* Campus Mode */}
                       <Route path="/campus" element={<CampusPage />} />
@@ -188,6 +199,7 @@ export const App: React.FC = () => {
             </div>
           </BrowserRouter>
         </LocationProvider>
+          </AccessibilityProvider>
       </AuthProvider>
       </ThemeProvider>
     </QueryClientProvider>

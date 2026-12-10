@@ -23,16 +23,21 @@ import {
   Sparkles,
   Lock,
   Plus,
+  EyeOff,
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { supabase, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/contexts/AuthContext';
 import { useGeolocation } from '@/contexts/LocationContext';
+import { useCategories } from '@/hooks/useCategories';
 import { Category, ItemImage, NominatimPlace } from '@/types';
 import { LeafletMap, MapMarker } from '@/components/common/LeafletMap';
 import { reverseGeocode, searchPlaces } from '@/services/geocoding';
 import { ConfigurationRequired } from '@/components/common/ConfigurationRequired';
 import { CategorySelect } from '@/components/common/CategorySelect';
+import { PhotoBlurModal } from '@/components/items/PhotoBlurModal';
+import { isSensitivePhotoCategory } from '@/lib/photoBlur';
+import { getSmartFieldsForCategory, partitionSmartFields } from '@/lib/smartFields';
 import { apiUrl, parseJsonSafely } from '@/lib/api';
 import { hasSensitiveData, redactSensitiveData } from '@/lib/redaction';
 
@@ -76,6 +81,10 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
   const [deletedImageIds, setDeletedImageIds] = useState<string[]>([]);
   const [images, setImages] = useState<File[]>([]);
   const [imagePreviews, setImagePreviews] = useState<string[]>([]);
+  const [pendingBlurFiles, setPendingBlurFiles] = useState<File[]>([]);
+  const [activeBlurEditIndex, setActiveBlurEditIndex] = useState<number | null>(null);
+  const [blurredIndices, setBlurredIndices] = useState<Record<number, boolean>>({});
+  const { categories = [], getCategoryById } = useCategories();
   const [isLoadingItem, setIsLoadingItem] = useState(isEditMode);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -115,6 +124,18 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
   >([
     { detail_type: 'lock_screen', detail_label: 'Lock screen wallpaper / theme', detail_value: '' },
   ]);
+  const [smartFieldValues, setSmartFieldValues] = useState<Record<string, string>>({});
+
+  // Feature 5: Server-side Draft Autosave (no localStorage for text)
+  const [draftStatus, setDraftStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [savedDraftCandidate, setSavedDraftCandidate] = useState<{
+    report_type: string;
+    payload: Record<string, any>;
+    updated_at: string;
+  } | null>(null);
+  const [draftRestoredNotice, setDraftRestoredNotice] = useState<string | null>(null);
+  const draftLoadedRef = React.useRef(false);
+  const skipNextAutosaveRef = React.useRef(false);
 
   const handleAddPrivateDetail = () => {
     if (privateDetails.length >= 3) return;
@@ -164,6 +185,151 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
 
   const currentType = watch('type');
 
+  // Load any saved server-side draft for the user (create mode only)
+  useEffect(() => {
+    if (isEditMode || !user || !isSupabaseConfigured || !supabase) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const session = (await supabase.auth.getSession()).data.session;
+        if (!session?.access_token) return;
+        const res = await fetch(apiUrl('/api/drafts'), {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+        const parsed = await parseJsonSafely<{ drafts?: any[] }>(res);
+        if (cancelled || !parsed.ok || !parsed.data?.drafts) return;
+        const matching = parsed.data.drafts.find((d) => d.report_type === currentType);
+        if (matching && matching.payload && Object.keys(matching.payload).length > 0) {
+          setSavedDraftCandidate(matching);
+        }
+      } catch {
+        // Ignore network errors silently
+      } finally {
+        if (!cancelled) draftLoadedRef.current = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isEditMode, user?.id, currentType]);
+
+  const handleRestoreDraft = () => {
+    if (!savedDraftCandidate?.payload) return;
+    const p = savedDraftCandidate.payload;
+    skipNextAutosaveRef.current = true;
+    reset({
+      type: currentType,
+      title: p.title || '',
+      description: p.description || '',
+      categoryId: p.categoryId || '',
+      dateOccurred: p.dateOccurred || new Date().toISOString().split('T')[0],
+      locationCountry: p.locationCountry || 'United States',
+      locationState: p.locationState || '',
+      locationCity: p.locationCity || '',
+      locationLandmark: p.locationLandmark || '',
+      color: p.color || '',
+      brand: p.brand || '',
+      model: p.model || '',
+      distinguishingMarks: p.distinguishingMarks || '',
+      secretQuestion: p.secretQuestion || '',
+    });
+    if (p.selectedCoords && typeof p.selectedCoords.lat === 'number') {
+      setSelectedCoords(p.selectedCoords);
+    }
+    if (p.smartFieldValues && typeof p.smartFieldValues === 'object') {
+      setSmartFieldValues(p.smartFieldValues);
+    }
+    setSavedDraftCandidate(null);
+    setDraftStatus('saved');
+    setDraftRestoredNotice(null);
+  };
+
+  const handleDeleteDraft = async () => {
+    if (!user || !isSupabaseConfigured || !supabase) return;
+    try {
+      const session = (await supabase.auth.getSession()).data.session;
+      if (session?.access_token) {
+        await fetch(apiUrl(`/api/drafts/${currentType}`), {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+      }
+      setSavedDraftCandidate(null);
+      setDraftStatus('idle');
+      setDraftRestoredNotice(t('report:drafts.deleted_notice', 'Draft deleted.'));
+      setTimeout(() => setDraftRestoredNotice(null), 2500);
+    } catch {
+      // ignore
+    }
+  };
+
+  // Debounced autosave to user's own server-side report_drafts table (never localStorage)
+  const watchedAll = watch();
+  useEffect(() => {
+    if (isEditMode || !user || !isSupabaseConfigured || !supabase) return;
+    if (skipNextAutosaveRef.current) {
+      skipNextAutosaveRef.current = false;
+      return;
+    }
+    const hasMeaningfulInput = Boolean(
+      (watchedAll.title && watchedAll.title.trim().length > 0) ||
+        (watchedAll.description && watchedAll.description.trim().length > 0) ||
+        (watchedAll.locationCity && watchedAll.locationCity.trim().length > 0) ||
+        Object.values(smartFieldValues).some((v) => v && v.trim().length > 0)
+    );
+    if (!hasMeaningfulInput) return;
+
+    const timer = setTimeout(async () => {
+      try {
+        const session = (await supabase.auth.getSession()).data.session;
+        if (!session?.access_token) return;
+        setDraftStatus('saving');
+        const res = await fetch(apiUrl(`/api/drafts/${currentType}`), {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            payload: {
+              ...watchedAll,
+              selectedCoords,
+              smartFieldValues,
+            },
+          }),
+        });
+        if (res.ok) {
+          setDraftStatus('saved');
+        } else {
+          setDraftStatus('error');
+        }
+      } catch {
+        setDraftStatus('error');
+      }
+    }, 3000);
+
+    return () => clearTimeout(timer);
+  }, [
+    isEditMode,
+    user?.id,
+    currentType,
+    watchedAll.title,
+    watchedAll.description,
+    watchedAll.categoryId,
+    watchedAll.dateOccurred,
+    watchedAll.locationCountry,
+    watchedAll.locationState,
+    watchedAll.locationCity,
+    watchedAll.locationLandmark,
+    watchedAll.color,
+    watchedAll.brand,
+    watchedAll.model,
+    watchedAll.distinguishingMarks,
+    watchedAll.secretQuestion,
+    selectedCoords,
+    smartFieldValues,
+  ]);
+
   // In edit mode: load existing item details
   useEffect(() => {
     if (!isEditMode || !id || !isSupabaseConfigured || !supabase) return;
@@ -206,6 +372,14 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
           distinguishingMarks: itemData.attributes?.distinguishing_marks || '',
           secretQuestion: itemData.attributes?.secret_question || '',
         });
+
+        if (itemData.smart_fields && typeof itemData.smart_fields === 'object') {
+          const loadedSmart: Record<string, string> = {};
+          for (const [k, v] of Object.entries(itemData.smart_fields)) {
+            if (v !== null && v !== undefined) loadedSmart[k] = String(v);
+          }
+          setSmartFieldValues(loadedSmart);
+        }
 
         if (itemData.latitude && itemData.longitude) {
           setSelectedCoords({ lat: itemData.latitude, lng: itemData.longitude });
@@ -328,10 +502,9 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
     const files = Array.from(e.target.files);
 
     const validFiles: File[] = [];
-    const validPreviews: string[] = [];
 
     for (const file of files) {
-      if (totalImageCount + validFiles.length >= 5) {
+      if (totalImageCount + pendingBlurFiles.length + validFiles.length >= 5) {
         alert('Maximum of 5 photos allowed per listing.');
         break;
       }
@@ -345,15 +518,61 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
       }
 
       validFiles.push(file);
-      validPreviews.push(URL.createObjectURL(file));
     }
 
-    setImages((prev) => [...prev, ...validFiles]);
-    setImagePreviews((prev) => [...prev, ...validPreviews]);
-
-    // Trigger AI photo suggestions on first uploaded valid image
+    // Queue newly chosen photos through the local privacy blur editor before upload/analysis
+    // so the unblurred original never leaves the browser.
     if (validFiles.length > 0) {
-      analyzePhoto(validFiles[0]);
+      setPendingBlurFiles((prev) => [...prev, ...validFiles]);
+    }
+    e.target.value = '';
+  };
+
+  const watchedCategoryId = watch('categoryId');
+  const selectedCategoryObj =
+    typeof getCategoryById === 'function'
+      ? getCategoryById(watchedCategoryId)
+      : (categories || []).find((c) => c.id === watchedCategoryId);
+  const isSensitiveCategory = isSensitivePhotoCategory(selectedCategoryObj?.slug || selectedCategoryObj?.name);
+  const smartFieldDef = React.useMemo(
+    () => getSmartFieldsForCategory(selectedCategoryObj?.slug || selectedCategoryObj?.name),
+    [selectedCategoryObj?.slug, selectedCategoryObj?.name]
+  );
+  const activeBlurFile =
+    activeBlurEditIndex !== null
+      ? images[activeBlurEditIndex] || null
+      : pendingBlurFiles[0] || null;
+
+  const finalizeReviewedFile = (finalFile: File, finalPreviewUrl: string, wasBlurred: boolean) => {
+    if (activeBlurEditIndex !== null) {
+      const targetIdx = activeBlurEditIndex;
+      setImages((prev) => prev.map((f, i) => (i === targetIdx ? finalFile : f)));
+      setImagePreviews((prev) =>
+        prev.map((p, i) => {
+          if (i === targetIdx) {
+            URL.revokeObjectURL(p);
+            return finalPreviewUrl;
+          }
+          return p;
+        })
+      );
+      if (wasBlurred) {
+        setBlurredIndices((prev) => ({ ...prev, [targetIdx]: true }));
+      }
+      setActiveBlurEditIndex(null);
+      return;
+    }
+
+    const nextIdx = images.length;
+    setImages((prev) => [...prev, finalFile]);
+    setImagePreviews((prev) => [...prev, finalPreviewUrl]);
+    if (wasBlurred) {
+      setBlurredIndices((prev) => ({ ...prev, [nextIdx]: true }));
+    }
+    setPendingBlurFiles((prev) => prev.slice(1));
+
+    if (nextIdx === 0) {
+      analyzePhoto(finalFile);
     }
   };
 
@@ -455,7 +674,25 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
         primaryUrl = uploadedImageUrls[0].url;
       }
 
-      const itemPayload = {
+      const mergedSmartValues = {
+        ...smartFieldValues,
+        ...(data.brand ? { brand: data.brand } : {}),
+        ...(data.color ? { color: data.color } : {}),
+        ...(data.model ? { model: data.model } : {}),
+      };
+      const { publicFields: rawPublicSmart, privateEntries: smartPrivateEntries } = partitionSmartFields(
+        smartFieldDef.group,
+        mergedSmartValues
+      );
+      const redactedSmartFields = Object.fromEntries(
+        Object.entries(rawPublicSmart).map(([k, v]) => [k, redactSensitiveData(v)])
+      );
+
+      const resolvedColor = data.color || redactedSmartFields.color || null;
+      const resolvedBrand = data.brand || redactedSmartFields.brand || null;
+      const resolvedModel = data.model || redactedSmartFields.model || null;
+
+      const itemPayload: Record<string, any> = {
         type: data.type,
         title: redactSensitiveData(data.title.trim()),
         description: redactSensitiveData(data.description.trim()),
@@ -471,10 +708,11 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
         held_at_desk: Boolean(heldAtDesk && selectedOrgId),
         desk_pickup_instructions: heldAtDesk ? deskPickupNotes || null : null,
         primary_image_url: primaryUrl,
+        smart_fields: redactedSmartFields,
         attributes: {
-          color: data.color || null,
-          brand: data.brand || null,
-          model: data.model || null,
+          color: resolvedColor,
+          brand: resolvedBrand,
+          model: resolvedModel,
           distinguishing_marks: data.distinguishingMarks || null,
           secret_question: data.secretQuestion || null,
         },
@@ -482,10 +720,16 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
 
       if (isEditMode && id) {
         // --- EDIT FLOW ---
-        const { error: updateError } = await supabase
+        let { error: updateError } = await supabase
           .from('items')
           .update(itemPayload)
           .eq('id', id);
+
+        if (updateError && /smart_fields|column/i.test(updateError.message || '')) {
+          const { smart_fields: _omit, ...fallbackUpdate } = itemPayload;
+          const retryRes = await supabase.from('items').update(fallbackUpdate).eq('id', id);
+          updateError = retryRes.error;
+        }
 
         if (updateError) throw updateError;
 
@@ -511,17 +755,24 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
         navigate(`/items/${id}`);
       } else {
         // --- CREATE FLOW ---
-        const createPayload = {
+        const createPayload: Record<string, any> = {
           ...itemPayload,
           user_id: user.id,
           status: 'open',
         };
 
-        const { data: createdItem, error: itemError } = await supabase
+        let { data: createdItem, error: itemError } = await supabase
           .from('items')
           .insert(createPayload)
           .select()
           .single();
+
+        if (itemError && /smart_fields|column/i.test(itemError.message || '')) {
+          const { smart_fields: _omit, ...fallbackCreate } = createPayload;
+          const retryCreate = await supabase.from('items').insert(fallbackCreate).select().single();
+          createdItem = retryCreate.data;
+          itemError = retryCreate.error;
+        }
 
         if (itemError) throw itemError;
 
@@ -537,18 +788,29 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
           await supabase.from('item_images').insert(imageRows);
         }
 
-        // Insert hidden proof details for found items
-        if (createdItem && data.type === 'found') {
-          const validDetails = privateDetails
-            .filter((d) => d.detail_value && d.detail_value.trim().length > 0)
-            .slice(0, 3)
-            .map((d) => ({
-              item_id: createdItem.id,
-              detail_type: d.detail_type,
-              detail_label: d.detail_label || 'Proof Detail',
-              detail_value: redactSensitiveData(d.detail_value.trim()),
-            }));
+        // Insert hidden proof details (from Finder proof section & private category smart fields)
+        if (createdItem) {
+          const finderSecretRows =
+            data.type === 'found'
+              ? privateDetails
+                  .filter((d) => d.detail_value && d.detail_value.trim().length > 0)
+                  .slice(0, 3)
+                  .map((d) => ({
+                    item_id: createdItem.id,
+                    detail_type: d.detail_type,
+                    detail_label: d.detail_label || 'Proof Detail',
+                    detail_value: redactSensitiveData(d.detail_value.trim()),
+                  }))
+              : [];
 
+          const smartSecretRows = smartPrivateEntries.map((d) => ({
+            item_id: createdItem.id,
+            detail_type: d.detail_type,
+            detail_label: d.detail_label,
+            detail_value: redactSensitiveData(d.detail_value),
+          }));
+
+          const validDetails = [...finderSecretRows, ...smartSecretRows];
           if (validDetails.length > 0) {
             try {
               await supabase.from('item_private_details').insert(validDetails);
@@ -564,7 +826,23 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
           keepalive: true,
         }).catch(() => {});
 
-        navigate(`/items/${createdItem.id}`);
+        // Clear saved report draft and trigger non-destructive abuse-filter screening
+        supabase.auth.getSession().then(({ data: { session: s } }) => {
+          if (s?.access_token) {
+            fetch(apiUrl(`/api/drafts/${data.type}`), {
+              method: 'DELETE',
+              headers: { Authorization: `Bearer ${s.access_token}` },
+              keepalive: true,
+            }).catch(() => {});
+            fetch(apiUrl(`/api/items/${createdItem.id}/screen`), {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${s.access_token}` },
+              keepalive: true,
+            }).catch(() => {});
+          }
+        }).catch(() => {});
+
+        navigate(`/items/${createdItem.id}${data.type === 'lost' ? '?submitted=1' : ''}`);
       }
     } catch (err: any) {
       console.error('Submit error:', err);
@@ -649,17 +927,90 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
             <span>Report Item</span>
           )}
         </div>
-        <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-          {isEditMode
-            ? `Edit ${currentType === 'lost' ? 'Lost' : 'Found'} Listing`
-            : `Report a ${currentType === 'lost' ? 'Lost' : 'Found'} Item`}
-        </h1>
-        <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
-          {isEditMode
-            ? 'Update the details below. Changes will immediately reflect on the public listing and matching engine.'
-            : 'Provide accurate details to assist our matching engine and notify community members.'}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h1 className="text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+              {isEditMode
+                ? `Edit ${currentType === 'lost' ? 'Lost' : 'Found'} Listing`
+                : `Report a ${currentType === 'lost' ? 'Lost' : 'Found'} Item`}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-400 mt-1">
+              {isEditMode
+                ? 'Update the details below. Changes will immediately reflect on the public listing and matching engine.'
+                : 'Provide accurate details to assist our matching engine and notify community members.'}
+            </p>
+          </div>
+
+          {!isEditMode && user && (
+            <div className="flex items-center gap-2 text-xs">
+              {draftStatus === 'saving' && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  {t('report:drafts.saving_status', 'Saving draft...')}
+                </span>
+              )}
+              {draftStatus === 'saved' && (
+                <div className="inline-flex items-center gap-2">
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-semibold"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {t('report:drafts.saved_status', 'Draft saved')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDeleteDraft}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 font-semibold cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    {t('report:drafts.delete_btn', 'Delete Draft')}
+                  </button>
+                </div>
+              )}
+              {draftRestoredNotice && (
+                <span className="text-slate-500 dark:text-slate-400 font-medium">{draftRestoredNotice}</span>
+              )}
+            </div>
+          )}
+        </div>
       </div>
+
+      {/* Restore Saved Draft Banner */}
+      {!isEditMode && savedDraftCandidate && (
+        <div
+          role="region"
+          aria-label={t('report:drafts.restore_btn', 'Restore Draft')}
+          className="p-4 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="text-xs space-y-0.5">
+            <p className="font-bold text-blue-950 dark:text-blue-100">
+              {t('report:drafts.restore_banner_title', {
+                date: new Date(savedDraftCandidate.updated_at).toLocaleString(),
+              })}
+            </p>
+            <p className="text-blue-700 dark:text-blue-300">
+              {t('report:drafts.restore_banner_desc')}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleRestoreDraft}
+              className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition cursor-pointer"
+            >
+              {t('report:drafts.restore_btn', 'Restore Draft')}
+            </button>
+            <button
+              type="button"
+              onClick={handleDeleteDraft}
+              className="px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-xs font-semibold cursor-pointer"
+            >
+              {t('report:drafts.delete_btn', 'Delete Draft')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Found Item Privacy Warning Banner */}
       {currentType === 'found' && (
@@ -858,6 +1209,60 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
               </div>
             )}
           </div>
+
+          {/* Feature 4: Category-Specific Smart Fields */}
+          {smartFieldDef.fields.length > 0 && (
+            <div className="pt-4 border-t border-slate-100 dark:border-slate-700 space-y-3">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+                  <span>{t('report:smart_fields.section_title', 'Category-Specific Details (Optional)')}</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {t('report:smart_fields.section_hint', 'Helpful attributes tailored to this category to improve match accuracy.')}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+                {smartFieldDef.fields
+                  .filter((f) => !['brand', 'color', 'model'].includes(f.key))
+                  .map((field) => (
+                  <div key={field.key}>
+                    <label
+                      htmlFor={`smart-${field.key}`}
+                      className="flex items-center justify-between gap-1 text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                    >
+                      <span>{t(`report:smart_fields.labels.${field.key}`, field.key)}</span>
+                      {field.isPrivate && (
+                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold">
+                          <Lock className="w-2.5 h-2.5" />
+                          {t('report:smart_fields.private_badge', 'Private')}
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      id={`smart-${field.key}`}
+                      type={field.inputType === 'number' ? 'number' : 'text'}
+                      min={field.inputType === 'number' ? 1 : undefined}
+                      value={smartFieldValues[field.key] || ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSmartFieldValues((prev) => ({ ...prev, [field.key]: val }));
+                        if (field.key === 'color') setValue('color', val);
+                        if (field.key === 'brand') setValue('brand', val);
+                        if (field.key === 'model') setValue('model', val);
+                      }}
+                      placeholder={t(`report:${field.placeholderKey}`, '')}
+                      className={`w-full px-3.5 py-2 rounded-xl border text-xs sm:text-sm ${
+                        field.isPrivate
+                          ? 'border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20'
+                          : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60'
+                      } text-slate-900 dark:text-white focus:ring-2 focus:ring-blue-500`}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Section 3: Location & Interactive Map Pin */}
@@ -1200,6 +1605,22 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
             </p>
           </div>
 
+          {/* Photo Privacy Check Reminder & Sensitive Category Auto-Suggestion */}
+          <div
+            className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+              isSensitiveCategory
+                ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                : 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900 text-blue-900 dark:text-blue-200'
+            }`}
+          >
+            <EyeOff className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              {isSensitiveCategory
+                ? t('report:photo_blur.auto_suggest')
+                : t('report:photo_blur.reminder')}
+            </span>
+          </div>
+
           {/* Existing Photos (in Edit Mode) */}
           {existingImages.length > 0 && (
             <div className="space-y-2">
@@ -1267,11 +1688,25 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
                       type="button"
                       onClick={() => removeNewImage(idx)}
                       className="absolute top-1.5 right-1.5 w-6 h-6 bg-black/70 hover:bg-black text-white rounded-full flex items-center justify-center transition"
+                      aria-label={t('common:actions.delete', 'Delete')}
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveBlurEditIndex(idx)}
+                      className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-md bg-slate-900/80 hover:bg-teal-600 text-white text-[10px] font-bold flex items-center gap-1 transition cursor-pointer"
+                    >
+                      <EyeOff className="w-3 h-3" />
+                      <span>{t('report:photo_blur.blur_button', 'Blur')}</span>
+                    </button>
+                    {blurredIndices[idx] && (
+                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 text-[9px] font-bold uppercase bg-teal-600 text-white rounded">
+                        {t('report:photo_blur.blurred_badge', 'Blurred')}
+                      </span>
+                    )}
                     {existingImages.length === 0 && idx === 0 && (
-                      <span className="absolute bottom-1 left-1 px-1.5 py-0.5 text-[9px] font-bold uppercase bg-blue-600 text-white rounded">
+                      <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 text-[9px] font-bold uppercase bg-blue-600 text-white rounded">
                         Cover
                       </span>
                     )}
@@ -1437,6 +1872,23 @@ export const ReportItemPage: React.FC<ReportItemPageProps> = ({ initialType = 'l
             </div>
           </div>
         </div>
+      )}
+
+      {/* Client-side Privacy Blur Photo Editor */}
+      {activeBlurFile && (
+        <PhotoBlurModal
+          file={activeBlurFile}
+          isSensitiveCategory={isSensitiveCategory}
+          onApply={(blurredFile, previewUrl) => finalizeReviewedFile(blurredFile, previewUrl, true)}
+          onKeepOriginal={(rawFile) => finalizeReviewedFile(rawFile, URL.createObjectURL(rawFile), false)}
+          onCancel={() => {
+            if (activeBlurEditIndex !== null) {
+              setActiveBlurEditIndex(null);
+            } else {
+              setPendingBlurFiles((prev) => prev.slice(1));
+            }
+          }}
+        />
       )}
     </div>
   );

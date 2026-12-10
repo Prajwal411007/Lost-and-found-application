@@ -146,10 +146,12 @@ export class RuleBasedMatchStrategy implements MatchStrategy {
       explanation: dateExplanation,
     };
 
-    // 4. Cheap factor: Item Attributes
+    // 4. Cheap factor: Item Attributes & Category-Specific Smart Fields
     const attrResult = evaluateAttributeSimilarity(
       lostItem.attributes || {},
-      foundItem.attributes || {}
+      foundItem.attributes || {},
+      lostItem.smart_fields || {},
+      foundItem.smart_fields || {}
     );
     const attrPercent = Math.round(attrResult.score * 100);
     breakdown['attributes'] = {

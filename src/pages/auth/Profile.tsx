@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { useAuth } from '@/contexts/AuthContext';
 import { User, Phone, Mail, Shield, CheckCircle2, AlertCircle, Loader2, Globe, Star, ShieldCheck, Bell, Moon, Award } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
@@ -414,6 +415,29 @@ export const ProfilePage: React.FC = () => {
             </button>
           </div>
         </form>
+      </div>
+
+      {/* Privacy Centre Shortcut */}
+      <div className="bg-gradient-to-r from-teal-50 to-blue-50 dark:from-teal-950/30 dark:to-blue-950/30 rounded-2xl border border-teal-200/80 dark:border-teal-800/60 p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div className="flex items-center space-x-3">
+          <div className="w-10 h-10 rounded-xl bg-teal-600/15 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
+            <Shield className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              {t('common:nav.privacy_centre')}
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              {t('common:actions.privacy_centre_blurb', 'Download your JSON data, manage active devices, or delete your account safely.')}
+            </p>
+          </div>
+        </div>
+        <Link
+          to="/privacy-centre"
+          className="inline-flex items-center justify-center px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold transition shrink-0"
+        >
+          {t('common:nav.privacy_centre')}
+        </Link>
       </div>
 
       {/* Community Trust & Thank-You Feedback Section */}
